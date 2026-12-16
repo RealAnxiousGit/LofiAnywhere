@@ -164,8 +164,16 @@ impl AudioHost {
         self.engine.lock().visualizer_frame()
     }
 
-    pub fn oscilloscope_frame(&self) -> [f32; OSCILLOSCOPE_LEN] {
-        self.engine.lock().oscilloscope_frame()
+    pub fn oscilloscope_frame_ms(&self, window_ms: f32) -> [f32; OSCILLOSCOPE_LEN] {
+        self.engine.lock().oscilloscope_frame_ms(window_ms)
+    }
+
+    pub fn vibe_energy(&self) -> (f32, f32) {
+        self.engine.lock().vibe_energy()
+    }
+
+    pub fn set_comm_attenuation(&self, ducked: bool, target_gain: f32) {
+        self.engine.lock().set_comm_attenuation(ducked, target_gain);
     }
 
     pub fn output_status(&self) -> AudioEngineStatus {

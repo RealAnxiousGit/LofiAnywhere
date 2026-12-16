@@ -4,8 +4,10 @@ use std::f32::consts::TAU;
 
 pub const VISUALIZER_BINS: usize = 32;
 pub const OSCILLOSCOPE_LEN: usize = 128;
+pub const OSC_RAW_LEN: usize = 32768;
 
-/// Master DSP chain implementing sidechain glue, tape wobble, warmth, 5-band EQ, width/mono, and optional limiter.
+/// Master DSP chain implementing kick-to-bass sidechain & EQ carve, glue, tape wobble,
+/// warmth, 5-band EQ, width/mono, comm attenuation, and optional limiter.
 pub struct MasterDsp {
     sr: f32,
     // Stem smoothed gains (50 ms click-free ramps)
@@ -16,11 +18,12 @@ pub struct MasterDsp {
     pub vinyl_gain: SmoothedParam,
     pub rain_gain: SmoothedParam,
     pub typing_gain: SmoothedParam,
-    // Master level controls
+    // Master level & communication attenuation controls
     pub master_gain: SmoothedParam,
     pub play_gain: SmoothedParam,
     pub trim_gain: SmoothedParam,
     pub transition_gain: SmoothedParam,
+    pub comm_gain: SmoothedParam,
     // Tape wobble delay line (5ms-15ms modulated by 0.3Hz wow + 4.5Hz flutter)
     delay_l: Vec<f32>,
     delay_r: Vec<f32>,
@@ -29,8 +32,11 @@ pub struct MasterDsp {
     flutter_phase: f32,
     tape_wobble: SmoothedParam,
     warmth: SmoothedParam,
-    // Sidechain & glue envelope
+    // Sidechain & kick-to-bass pocket carve
     glue_env: f32,
+    bass_sc_env: f32,
+    bass_pocket_eq: StereoBiquad,
+    bass_pocket_db: f32,
     // Master & transition low-pass filters
     master_lpf: StereoBiquad,
     bridge_lpf: StereoBiquad,
@@ -46,12 +52,13 @@ pub struct MasterDsp {
     mono_audio: bool,
     basic_limiter: bool,
     limiter_env: f32,
-    // Visualizer & Oscilloscope taps
+    // Visualizer, Oscilloscope & Vibe reactive energy taps
     vis_bins: [f32; VISUALIZER_BINS],
     vis_filters: [f32; VISUALIZER_BINS],
-    osc_ring: [f32; OSCILLOSCOPE_LEN],
+    osc_ring: Vec<f32>,
     osc_pos: usize,
-    osc_downsample: usize,
+    vibe_rms: f32,
+    vibe_kick_energy: f32,
 }
 
 impl MasterDsp {
@@ -71,6 +78,7 @@ impl MasterDsp {
             play_gain: SmoothedParam::new(1.0, sr, 45.0),
             trim_gain: SmoothedParam::new(db_to_lin(cfg.audio_output.output_trim_db), sr, 45.0),
             transition_gain: SmoothedParam::new(1.0, sr, 40.0),
+            comm_gain: SmoothedParam::new(1.0, sr, 140.0),
             delay_l: vec![0.0; delay_len],
             delay_r: vec![0.0; delay_len],
             delay_pos: 0,
@@ -79,6 +87,9 @@ impl MasterDsp {
             tape_wobble: SmoothedParam::new(cfg.tape_wobble, sr, 60.0),
             warmth: SmoothedParam::new(cfg.warmth, sr, 60.0),
             glue_env: 0.0,
+            bass_sc_env: 0.0,
+            bass_pocket_eq: StereoBiquad::new(FilterKind::Peaking, sr, 74.0, 1.25, 0.0),
+            bass_pocket_db: 0.0,
             master_lpf: StereoBiquad::new(FilterKind::LowPass, sr, cfg.master_lpf_hz, 0.72, 0.0),
             bridge_lpf: StereoBiquad::new(FilterKind::LowPass, sr, 18000.0, 0.70, 0.0),
             master_lpf_hz: cfg.master_lpf_hz,
@@ -93,9 +104,10 @@ impl MasterDsp {
             limiter_env: 0.0,
             vis_bins: [0.0; VISUALIZER_BINS],
             vis_filters: [0.0; VISUALIZER_BINS],
-            osc_ring: [0.0; OSCILLOSCOPE_LEN],
+            osc_ring: vec![0.0; OSC_RAW_LEN],
             osc_pos: 0,
-            osc_downsample: 0,
+            vibe_rms: 0.0,
+            vibe_kick_energy: 0.0,
         };
         dsp.apply_config(cfg, false, false);
         dsp
@@ -131,10 +143,13 @@ impl MasterDsp {
         ] {
             p.set_time_ms(sr, 50.0);
         }
+        self.comm_gain.set_time_ms(sr, 140.0);
         let delay_len = ((sr * 0.040) as usize).max(1024);
         self.delay_l.resize(delay_len, 0.0);
         self.delay_r.resize(delay_len, 0.0);
         self.delay_pos = 0;
+        self.bass_pocket_eq
+            .configure(FilterKind::Peaking, sr, 74.0, 1.25, self.bass_pocket_db);
         self.master_lpf
             .configure(FilterKind::LowPass, sr, self.master_lpf_hz, 0.72, 0.0);
         self.bridge_lpf
@@ -208,11 +223,20 @@ impl MasterDsp {
         self.play_gain.set_target(if playing { 1.0 } else { 0.0 });
     }
 
+    pub fn set_comm_attenuation(&mut self, target_gain: f32) {
+        self.comm_gain.set_target(target_gain.clamp(0.05, 1.0));
+    }
+
     pub fn set_bridge_lpf_target(&mut self, hz: f32) {
         self.bridge_target_hz = hz.clamp(950.0, 18000.0);
     }
 
+    pub fn vibe_energy(&self) -> (f32, f32) {
+        (self.vibe_rms.clamp(0.0, 1.0), self.vibe_kick_energy.clamp(0.0, 1.0))
+    }
+
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     pub fn process_frame(
         &mut self,
         piano: (f32, f32),
@@ -236,27 +260,49 @@ impl MasterDsp {
         let g_play = self.play_gain.next();
         let g_trim = self.trim_gain.next();
         let g_trans = self.transition_gain.next();
+        let g_comm = self.comm_gain.next();
         let wobble = self.tape_wobble.next();
         let warmth = self.warmth.next();
         let width = self.stereo_width.next();
 
+        // 1. Musical glue sidechain envelope across keys/lead
         let sc_coeff = if kick_sc > self.glue_env {
-            1.0 - (-1.0 / (0.025 * self.sr)).exp()
+            1.0 - (-1.0 / (0.010 * self.sr)).exp()
         } else {
-            1.0 - (-1.0 / (0.080 * self.sr)).exp()
+            1.0 - (-1.0 / (0.095 * self.sr)).exp()
         };
         self.glue_env += (kick_sc - self.glue_env) * sc_coeff;
-        let duck_factor = (1.0 - (self.glue_env * 0.22)).clamp(0.74, 1.0);
+        let duck_factor = (1.0 - (self.glue_env * 0.22)).clamp(0.76, 1.0);
 
-        let music_l = (piano.0 * g_piano + guitar.0 * g_guitar + bass.0 * g_bass * 0.94) * duck_factor
+        // 2. Fast kick-to-bass sidechain duck + dynamic 74 Hz pocket carve
+        let bass_sc_coeff = if kick_sc > self.bass_sc_env {
+            1.0 - (-1.0 / (0.0015 * self.sr)).exp()
+        } else {
+            1.0 - (-1.0 / (0.120 * self.sr)).exp()
+        };
+        self.bass_sc_env += (kick_sc - self.bass_sc_env) * bass_sc_coeff;
+        let bass_duck = (1.0 - self.bass_sc_env * 0.48).clamp(0.48, 1.0);
+
+        self.lpf_tick = self.lpf_tick.wrapping_add(1);
+        let target_pocket_db = -(self.bass_sc_env * 6.5).clamp(0.0, 6.5);
+        if (self.lpf_tick & 15) == 0 && (self.bass_pocket_db - target_pocket_db).abs() > 0.15 {
+            self.bass_pocket_db = target_pocket_db;
+            self.bass_pocket_eq
+                .configure(FilterKind::Peaking, self.sr, 74.0, 1.25, self.bass_pocket_db);
+        }
+        let (carved_bass_l, carved_bass_r) = self.bass_pocket_eq.process(bass.0, bass.1);
+
+        let music_l = (piano.0 * g_piano + guitar.0 * g_guitar) * duck_factor
+            + carved_bass_l * g_bass * 0.92 * bass_duck
             + drums.0 * g_drums;
-        let music_r = (piano.1 * g_piano + guitar.1 * g_guitar + bass.1 * g_bass * 0.94) * duck_factor
+        let music_r = (piano.1 * g_piano + guitar.1 * g_guitar) * duck_factor
+            + carved_bass_r * g_bass * 0.92 * bass_duck
             + drums.1 * g_drums;
 
         let peak_m = music_l.abs().max(music_r.abs());
-        let glue_comp = if peak_m > 0.70 {
-            let over = peak_m - 0.70;
-            (0.70 + over / 3.0) / peak_m
+        let glue_comp = if peak_m > 0.72 {
+            let over = peak_m - 0.72;
+            (0.72 + over / 3.0) / peak_m
         } else {
             1.0
         };
@@ -285,7 +331,6 @@ impl MasterDsp {
         l = soft_clip(l, warmth * 0.65);
         r = soft_clip(r, warmth * 0.65);
 
-        self.lpf_tick = self.lpf_tick.wrapping_add(1);
         if (self.lpf_tick & 31) == 0 && (self.bridge_lpf_hz - self.bridge_target_hz).abs() > 4.0 {
             self.bridge_lpf_hz += (self.bridge_target_hz - self.bridge_lpf_hz) * 0.018;
             self.bridge_lpf
@@ -298,8 +343,8 @@ impl MasterDsp {
             (l, r) = eq.process(l, r);
         }
 
-        // Apply play/pause fade to the musical bed, then mix keyboard typing sounds cleanly so typing still works when paused
-        let music_gain = g_play * g_trans;
+        // Apply play/pause + comms attenuation to music bed, while keeping typing crisp
+        let music_gain = g_play * g_trans * g_comm;
         l = (l * music_gain + typing.0 * g_typing) * g_master * g_trim;
         r = (r * music_gain + typing.1 * g_typing) * g_master * g_trim;
 
@@ -317,12 +362,16 @@ impl MasterDsp {
             self.vis_bins[bin] *= 0.9992;
         }
 
-        // Downsampled 128-point oscilloscope waveform (~6kHz capture rate = ~21ms window)
-        self.osc_downsample = self.osc_downsample.wrapping_add(1);
-        if (self.osc_downsample & 7) == 0 {
-            self.osc_ring[self.osc_pos] = mono.clamp(-1.0, 1.0);
-            self.osc_pos = (self.osc_pos + 1) % OSCILLOSCOPE_LEN;
-        }
+        // Smooth reactive Vibe telemetry (~65ms RMS + fast kick energy scaled by active output)
+        let rms_coeff = 1.0 - (-1.0 / (0.065 * self.sr)).exp();
+        let target_rms = (mono_abs * 3.1).clamp(0.0, 1.0);
+        self.vibe_rms += (target_rms - self.vibe_rms) * rms_coeff;
+        let target_kick = (self.bass_sc_env * g_play * g_comm).clamp(0.0, 1.0);
+        self.vibe_kick_energy += (target_kick - self.vibe_kick_energy) * 0.025;
+
+        // Full-rate raw mono capture ring for variable ms Time Base oscilloscope
+        self.osc_ring[self.osc_pos] = mono.clamp(-1.0, 1.0);
+        self.osc_pos = (self.osc_pos + 1) % OSC_RAW_LEN;
 
         (l, r)
     }
@@ -332,9 +381,56 @@ impl MasterDsp {
     }
 
     pub fn oscilloscope_snapshot(&self) -> [f32; OSCILLOSCOPE_LEN] {
+        self.oscilloscope_snapshot_ms(60.0)
+    }
+
+    pub fn oscilloscope_snapshot_ms(&self, window_ms: f32) -> [f32; OSCILLOSCOPE_LEN] {
+        let win_samples = ((window_ms.clamp(15.0, 180.0) * 0.001) * self.sr).round() as usize;
+        let win_samples = win_samples.clamp(OSCILLOSCOPE_LEN, OSC_RAW_LEN / 2);
+        let base_start = (self.osc_pos + OSC_RAW_LEN - win_samples) % OSC_RAW_LEN;
+
+        // 3-sample smoothed rising zero-crossing trigger avoids vinyl crackle trigger jitter
+        let scan = (win_samples / 2).min((0.028 * self.sr) as usize);
+        let mut aligned_start = base_start;
+        for back in 1..scan {
+            let idx_curr = (base_start + OSC_RAW_LEN - back) % OSC_RAW_LEN;
+            let idx_prev = (idx_curr + OSC_RAW_LEN - 1) % OSC_RAW_LEN;
+            let idx_prev2 = (idx_curr + OSC_RAW_LEN - 2) % OSC_RAW_LEN;
+            let idx_next = (idx_curr + 1) % OSC_RAW_LEN;
+            let curr_s =
+                (self.osc_ring[idx_prev] + 2.0 * self.osc_ring[idx_curr] + self.osc_ring[idx_next])
+                    * 0.25;
+            let prev_s =
+                (self.osc_ring[idx_prev2] + 2.0 * self.osc_ring[idx_prev] + self.osc_ring[idx_curr])
+                    * 0.25;
+            if prev_s <= 0.0 && curr_s > 0.0 && (curr_s - prev_s) > 0.0015 {
+                aligned_start = idx_curr;
+                break;
+            }
+        }
+
         let mut out = [0.0_f32; OSCILLOSCOPE_LEN];
-        for i in 0..OSCILLOSCOPE_LEN {
-            out[i] = self.osc_ring[(self.osc_pos + i) % OSCILLOSCOPE_LEN];
+        let step = (win_samples - 1) as f32 / (OSCILLOSCOPE_LEN - 1) as f32;
+        let half_win = ((step * 0.55).round() as usize).clamp(1, 24);
+        let max_idx = (win_samples - 1) as isize;
+        let denom = half_win as f32 + 1.0;
+
+        for (i, slot) in out.iter_mut().enumerate() {
+            let center = (i as f32 * step).round() as isize;
+            let mut sum = 0.0_f32;
+            let mut weight_sum = 0.0_f32;
+            let hw = half_win as isize;
+            for off in -hw..=hw {
+                let rel = (center + off).clamp(0, max_idx) as usize;
+                let w = 1.0 - (off.unsigned_abs() as f32 / denom);
+                sum += self.osc_ring[(aligned_start + rel) % OSC_RAW_LEN] * w;
+                weight_sum += w;
+            }
+            *slot = if weight_sum > 0.0 {
+                sum / weight_sum
+            } else {
+                0.0
+            };
         }
         out
     }
@@ -439,5 +535,97 @@ mod tests {
         let bypassed = apply_basic_limiter(2.0, -2.0, false, &mut env_off, sr);
         assert!((bypassed.0 - 2.0).abs() < 1e-6);
         assert!((bypassed.1 + 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn kick_sidechain_ducks_bass_and_carves_low_pocket() {
+        let sr = 48000.0;
+        let cfg = AppConfig::default();
+
+        let mut dsp_dry = MasterDsp::new(sr, &cfg);
+        let mut dsp_sc = MasterDsp::new(sr, &cfg);
+        let mut rms_dry = 0.0_f32;
+        let mut rms_sc = 0.0_f32;
+
+        // Warm up smoothed stem gains for 300ms then compare pure 78 Hz bass with and without a kick SC envelope
+        let mut kick_env = 0.0_f32;
+        for i in 0..16000 {
+            if i == 13000 {
+                kick_env = 0.95;
+            }
+            let sig = ((i as f32 / sr) * 78.0 * TAU).sin() * 0.7;
+            let (dl, _) = dsp_dry.process_frame((0.0, 0.0), (sig, sig), (0.0, 0.0), (0.0, 0.0), 0.0, (0.0, 0.0), (0.0, 0.0), (0.0, 0.0), i);
+            let (sl, _) = dsp_sc.process_frame((0.0, 0.0), (sig, sig), (0.0, 0.0), (0.0, 0.0), kick_env, (0.0, 0.0), (0.0, 0.0), (0.0, 0.0), i);
+            kick_env *= (-1.0 / (0.12 * sr)).exp();
+            if i >= 13150 && i < 15500 {
+                rms_dry += dl * dl;
+                rms_sc += sl * sl;
+            }
+        }
+        assert!(rms_sc < rms_dry * 0.45, "Expected kick sidechain & 78Hz carve to duck bass clearly: sc={rms_sc} dry={rms_dry}");
+    }
+
+    #[test]
+    fn oscilloscope_time_base_scales_window_and_stabilizes_phase() {
+        let sr = 48000.0;
+        let cfg = AppConfig::default();
+        let mut dsp = MasterDsp::new(sr, &cfg);
+        let freq = 200.0;
+        for i in 0..16000 {
+            let s = ((i as f32 / sr) * freq * TAU).sin() * 0.6;
+            dsp.osc_ring[dsp.osc_pos] = s;
+            dsp.osc_pos = (dsp.osc_pos + 1) % OSC_RAW_LEN;
+        }
+
+        let short = dsp.oscilloscope_snapshot_ms(15.0);
+        let long = dsp.oscilloscope_snapshot_ms(120.0);
+
+        // Rising zero-crossing trigger aligns start near 0 rising positive
+        assert!(short[0] > 0.0 && short[0] < 0.35, "Expected rising crossing near start: {}", short[0]);
+        assert!(long[0] > 0.0 && long[0] < 0.35, "Expected rising crossing near start: {}", long[0]);
+
+        let count_crossings = |buf: &[f32]| -> usize {
+            buf.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count()
+        };
+        assert!(count_crossings(&long) > count_crossings(&short) * 3);
+    }
+
+    #[test]
+    fn oscilloscope_anti_aliases_high_freq_spikes() {
+        let sr = 48000.0;
+        let cfg = AppConfig::default();
+        let mut clean_dsp = MasterDsp::new(sr, &cfg);
+        let mut spiky_dsp = MasterDsp::new(sr, &cfg);
+        let freq = 200.0;
+        for i in 0..16000 {
+            let base = ((i as f32 / sr) * freq * TAU).sin() * 0.45;
+            let spike = if i % 97 == 0 {
+                0.55
+            } else if i % 97 == 1 {
+                -0.45
+            } else {
+                0.0
+            };
+            clean_dsp.osc_ring[clean_dsp.osc_pos] = base;
+            clean_dsp.osc_pos = (clean_dsp.osc_pos + 1) % OSC_RAW_LEN;
+
+            spiky_dsp.osc_ring[spiky_dsp.osc_pos] = (base + spike).clamp(-1.0, 1.0);
+            spiky_dsp.osc_pos = (spiky_dsp.osc_pos + 1) % OSC_RAW_LEN;
+        }
+
+        let clean = clean_dsp.oscilloscope_snapshot_ms(60.0);
+        let spiky = spiky_dsp.oscilloscope_snapshot_ms(60.0);
+        assert!(spiky.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
+
+        // 0.55 raw impulse should be strongly attenuated to follow the smooth 200 Hz contour
+        let max_spike_deviation = clean
+            .iter()
+            .zip(spiky.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_spike_deviation < 0.08,
+            "Expected anti-aliasing to suppress 0.55 spikes below 0.08 deviation, got {max_spike_deviation}"
+        );
     }
 }

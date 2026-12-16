@@ -3,8 +3,10 @@ pub mod commands;
 pub mod config;
 pub mod hotkeys;
 pub mod keyboard_hook;
+pub mod media_monitor;
 pub mod notify;
 pub mod tray;
+pub mod updater;
 pub mod vibe;
 pub mod window;
 
@@ -17,7 +19,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::{Emitter, Manager, RunEvent};
 use tray::setup_tray;
-use window::{attach_window_events, AppControlState};
+use window::{apply_glass_window, attach_window_events, AppControlState};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -26,7 +28,10 @@ pub fn run() {
         audio_host.key_tx.clone(),
         Arc::clone(&audio_host.typing_enabled),
     );
-    let initial_keybinds = audio_host.config.lock().keybinds.clone();
+    let (initial_keybinds, initial_glass) = {
+        let cfg = audio_host.config.lock();
+        (cfg.keybinds.clone(), cfg.glass_window)
+    };
     let ctrl_state = AppControlState::new();
     let pending_export = PendingExportState(Mutex::new(None));
 
@@ -36,6 +41,7 @@ pub fn run() {
         .manage(audio_host)
         .manage(ctrl_state)
         .manage(pending_export)
+        .manage(updater::UpdateState::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_initial_state,
             commands::get_playback_snapshot,
@@ -52,6 +58,7 @@ pub fn run() {
             commands::toggle_duck,
             commands::toggle_mute,
             commands::set_stem,
+            commands::set_stems_enabled,
             commands::set_eq_preset,
             commands::set_eq_band,
             commands::set_dsp_params,
@@ -63,9 +70,11 @@ pub fn run() {
             commands::set_recording_keybind,
             commands::update_appearance,
             commands::toggle_vibe,
+            commands::exit_screensaver,
             commands::update_vibe_settings,
             commands::update_sessions_config,
             commands::start_session_recording,
+            commands::cancel_recording_count_in,
             commands::get_recording_status,
             commands::prepare_session_export,
             commands::finish_session_export,
@@ -73,10 +82,14 @@ pub fn run() {
             commands::reveal_in_explorer,
             commands::request_close,
             commands::hide_overlay_after_animation,
+            commands::get_update_status,
+            commands::install_update,
+            commands::quit_app,
         ])
         .setup(move |app| {
             let handle = app.handle();
             if let Some(win) = handle.get_webview_window("main") {
+                apply_glass_window(&win, initial_glass);
                 attach_window_events(handle.clone(), &win);
             }
             setup_tray(handle)?;
@@ -84,6 +97,23 @@ pub fn run() {
             let handle_dev = handle.clone();
             handle.state::<AudioHost>().set_device_changed_callback(move || {
                 let _ = handle_dev.emit("audio:device-changed", ());
+            });
+            media_monitor::start_media_monitor(handle.clone());
+            let handle_upd = handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                if let Ok(Some(info)) = updater::check_for_update() {
+                    *handle_upd.state::<updater::UpdateState>().0.lock() = Some(info.clone());
+                    let ctrl = handle_upd.state::<AppControlState>();
+                    if !ctrl.overlay_visible.load(Ordering::Acquire)
+                        && !ctrl.screensaver_active.load(Ordering::Acquire)
+                    {
+                        window::open_overlay(&handle_upd, true);
+                    }
+                    let _ = handle_upd.emit("app:update-available", &info);
+                    std::thread::sleep(std::time::Duration::from_millis(350));
+                    let _ = handle_upd.emit("app:update-available", &info);
+                }
             });
             Ok(())
         })

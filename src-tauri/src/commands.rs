@@ -10,14 +10,21 @@ use crate::config::{
 };
 use crate::hotkeys::sync_hotkeys;
 use crate::notify::{reveal_file_in_explorer, show_saved_notification};
-use crate::vibe::{refresh_vibe_window, toggle_vibe_mode};
-use crate::window::{finalize_hide_overlay, request_close_overlay, AppControlState};
+use crate::updater::{
+    download_and_stage_update, spawn_updater_helper, UpdateInfo, UpdateState,
+};
+use crate::vibe::{exit_screensaver_to_top, refresh_vibe_window, toggle_vibe_mode};
+use crate::window::{
+    apply_glass_window, finalize_hide_overlay, quit_application, request_close_overlay,
+    AppControlState,
+};
 use parking_lot::Mutex;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 pub struct PendingSessionExport {
     pub pcm_path: PathBuf,
@@ -34,12 +41,16 @@ pub struct InitialStatePayload {
     pub devices: AudioDeviceList,
     pub vibe_active: bool,
     pub recording: bool,
+    pub count_in_waiting: bool,
+    pub count_in_beat: Option<u32>,
     pub recording_secs: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RecordingStatusPayload {
     pub recording: bool,
+    pub count_in_waiting: bool,
+    pub count_in_beat: Option<u32>,
     pub elapsed_secs: u64,
 }
 
@@ -56,7 +67,34 @@ pub struct VibeFramePayload {
     pub hw_accel: bool,
     pub layer: String,
     pub opacity: f32,
+    pub time_base_ms: f32,
+    pub bloom_intensity: f32,
+    pub max_fps: u32,
+    pub vsync: bool,
     pub is_playing: bool,
+    pub scope_color: Option<String>,
+    pub particle_color_1: String,
+    pub particle_color_2: String,
+    pub particle_speed: f32,
+    pub particle_direction: Option<f32>,
+    pub reactive: bool,
+    pub audio_energy: f32,
+    pub kick_energy: f32,
+}
+
+fn read_recording_status(audio: &AudioHost) -> RecordingStatusPayload {
+    let rec_guard = audio.recording.lock();
+    let (active_rec, waiting, beat) = audio.engine.lock().recording_count_in_status();
+    let elapsed_secs = match rec_guard.as_ref() {
+        Some(r) if active_rec => r.elapsed_secs(),
+        _ => 0,
+    };
+    RecordingStatusPayload {
+        recording: rec_guard.is_some() && active_rec,
+        count_in_waiting: waiting,
+        count_in_beat: beat,
+        elapsed_secs,
+    }
 }
 
 #[tauri::command]
@@ -64,19 +102,17 @@ pub fn get_initial_state(
     audio: State<'_, AudioHost>,
     ctrl: State<'_, AppControlState>,
 ) -> InitialStatePayload {
-    let rec_guard = audio.recording.lock();
-    let (recording, recording_secs) = match rec_guard.as_ref() {
-        Some(r) => (true, r.elapsed_secs()),
-        None => (false, 0),
-    };
+    let rec = read_recording_status(&audio);
     InitialStatePayload {
         config: audio.config.lock().clone(),
         playback: audio.snapshot(),
         audio_status: audio.output_status(),
         devices: audio.list_devices(),
         vibe_active: ctrl.vibe_active.load(Ordering::Acquire),
-        recording,
-        recording_secs,
+        recording: rec.recording,
+        count_in_waiting: rec.count_in_waiting,
+        count_in_beat: rec.count_in_beat,
+        recording_secs: rec.elapsed_secs,
     }
 }
 
@@ -93,8 +129,10 @@ pub fn get_visualizer_frame(audio: State<'_, AudioHost>) -> Vec<f32> {
 
 #[tauri::command]
 pub fn get_vibe_frame(audio: State<'_, AudioHost>) -> VibeFramePayload {
-    let wave: [f32; OSCILLOSCOPE_LEN] = audio.oscilloscope_frame();
     let cfg = audio.config.lock().clone();
+    let time_base_ms = cfg.vibe.time_base_ms.clamp(15.0, 180.0);
+    let wave: [f32; OSCILLOSCOPE_LEN] = audio.oscilloscope_frame_ms(time_base_ms);
+    let (audio_energy, kick_energy) = audio.vibe_energy();
     let snap = audio.snapshot();
     VibeFramePayload {
         wave: wave.to_vec(),
@@ -102,7 +140,22 @@ pub fn get_vibe_frame(audio: State<'_, AudioHost>) -> VibeFramePayload {
         hw_accel: cfg.vibe.hw_accel,
         layer: cfg.vibe.layer,
         opacity: cfg.vibe.opacity,
+        time_base_ms,
+        bloom_intensity: cfg.vibe.bloom_intensity.clamp(0.0, 1.5),
+        max_fps: match cfg.vibe.max_fps {
+            0 | 30 | 60 | 90 | 120 => cfg.vibe.max_fps,
+            _ => 60,
+        },
+        vsync: cfg.vibe.vsync,
         is_playing: snap.is_playing && !snap.is_muted,
+        scope_color: cfg.vibe.scope_color,
+        particle_color_1: cfg.vibe.particle_color_1,
+        particle_color_2: cfg.vibe.particle_color_2,
+        particle_speed: cfg.vibe.particle_speed.clamp(0.3, 3.0),
+        particle_direction: cfg.vibe.particle_direction.map(|d| d.rem_euclid(360.0)),
+        reactive: cfg.vibe.reactive,
+        audio_energy,
+        kick_energy,
     }
 }
 
@@ -193,6 +246,19 @@ pub fn set_stem(
 }
 
 #[tauri::command]
+pub fn set_stems_enabled(audio: State<'_, AudioHost>, enabled_map: HashMap<String, bool>) -> AppConfig {
+    audio.update_config_and_sync(|c| {
+        if let Some(&v) = enabled_map.get("piano") { c.stems.piano.enabled = v; }
+        if let Some(&v) = enabled_map.get("bass") { c.stems.bass.enabled = v; }
+        if let Some(&v) = enabled_map.get("guitar") { c.stems.guitar.enabled = v; }
+        if let Some(&v) = enabled_map.get("drums") { c.stems.drums.enabled = v; }
+        if let Some(&v) = enabled_map.get("vinyl") { c.stems.vinyl.enabled = v; }
+        if let Some(&v) = enabled_map.get("rain") { c.stems.rain.enabled = v; }
+        if let Some(&v) = enabled_map.get("typing") { c.stems.typing.enabled = v; }
+    })
+}
+
+#[tauri::command]
 pub fn set_eq_preset(audio: State<'_, AudioHost>, preset: String) -> AppConfig {
     audio.update_config_and_sync(|c| {
         c.eq_preset = preset.clone();
@@ -252,15 +318,17 @@ pub fn set_custom_progression(
     let playback = eng.snapshot();
     drop(eng);
 
-    let rec = audio.recording.lock();
+    let rec = read_recording_status(&audio);
     Ok(InitialStatePayload {
         config: cfg,
         playback,
         audio_status: audio.output_status(),
         devices: audio.list_devices(),
         vibe_active: ctrl.vibe_active.load(Ordering::Acquire),
-        recording: rec.is_some(),
-        recording_secs: rec.as_ref().map_or(0, |r| r.elapsed_secs()),
+        recording: rec.recording,
+        count_in_waiting: rec.count_in_waiting,
+        count_in_beat: rec.count_in_beat,
+        recording_secs: rec.elapsed_secs,
     })
 }
 
@@ -301,15 +369,17 @@ pub fn apply_vibe_seed(
     let playback = eng.snapshot();
     drop(eng);
 
-    let rec = audio.recording.lock();
+    let rec = read_recording_status(&audio);
     Ok(InitialStatePayload {
         config: cfg,
         playback,
         audio_status: audio.output_status(),
         devices: audio.list_devices(),
         vibe_active: ctrl.vibe_active.load(Ordering::Acquire),
-        recording: rec.is_some(),
-        recording_secs: rec.as_ref().map_or(0, |r| r.elapsed_secs()),
+        recording: rec.recording,
+        count_in_waiting: rec.count_in_waiting,
+        count_in_beat: rec.count_in_beat,
+        recording_secs: rec.elapsed_secs,
     })
 }
 
@@ -355,34 +425,65 @@ pub fn update_appearance(
     theme: String,
     pin_window: bool,
     webview_unload_secs: u64,
+    glass_window: bool,
 ) -> AppConfig {
     let cfg = audio.update_config_and_sync(|c| {
         c.theme = theme;
         c.pin_window = pin_window;
         c.webview_unload_secs = webview_unload_secs;
+        c.glass_window = glass_window;
     });
+    if let Some(win) = app.get_webview_window("main") {
+        apply_glass_window(&win, glass_window);
+    }
     refresh_vibe_window(&app, false);
     cfg
 }
 
 #[tauri::command]
-pub fn toggle_vibe(app: AppHandle, enable: bool) -> Result<bool, String> {
-    toggle_vibe_mode(&app, enable)
+pub async fn toggle_vibe(app: AppHandle, enable: bool) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || toggle_vibe_mode(&app, enable))
+        .await
+        .map_err(|e| format!("Vibe Mode task panicked: {e}"))?
 }
 
 #[tauri::command]
-pub fn update_vibe_settings(
+pub fn exit_screensaver(app: AppHandle) {
+    exit_screensaver_to_top(&app);
+}
+
+#[tauri::command]
+pub async fn update_vibe_settings(
     app: AppHandle,
     audio: State<'_, AudioHost>,
     vibe_cfg: VibeModeConfig,
-) -> AppConfig {
-    let prev_hw = audio.config.lock().vibe.hw_accel;
+) -> Result<AppConfig, String> {
+    let (prev_hw, prev_vsync) = {
+        let cfg = audio.config.lock();
+        (cfg.vibe.hw_accel, cfg.vibe.vsync)
+    };
     let cfg = audio.update_config_and_sync(|c| {
         c.vibe = vibe_cfg.clone();
+        c.vibe.layer = match c.vibe.layer.as_str() {
+            "desktop" => "desktop".to_string(),
+            "screensaver" => "screensaver".to_string(),
+            _ => "top".to_string(),
+        };
         c.vibe.opacity = c.vibe.opacity.clamp(0.15, 1.0);
+        c.vibe.time_base_ms = c.vibe.time_base_ms.clamp(15.0, 180.0);
+        c.vibe.bloom_intensity = c.vibe.bloom_intensity.clamp(0.0, 1.5);
+        c.vibe.max_fps = match c.vibe.max_fps {
+            0 | 30 | 60 | 90 | 120 => c.vibe.max_fps,
+            _ => 60,
+        };
+        c.vibe.particle_speed = c.vibe.particle_speed.clamp(0.3, 3.0);
+        c.vibe.particle_direction = c.vibe.particle_direction.map(|d| d.rem_euclid(360.0));
     });
-    refresh_vibe_window(&app, prev_hw != cfg.vibe.hw_accel);
-    cfg
+    refresh_vibe_window(
+        &app,
+        prev_hw != cfg.vibe.hw_accel || prev_vsync != cfg.vibe.vsync,
+    );
+    Ok(cfg)
 }
 
 #[tauri::command]
@@ -397,36 +498,33 @@ pub fn update_sessions_config(
 
 #[tauri::command]
 pub fn start_session_recording(audio: State<'_, AudioHost>) -> Result<RecordingStatusPayload, String> {
-    let mut rec_slot = audio.recording.lock();
-    if let Some(ref active) = *rec_slot {
-        return Ok(RecordingStatusPayload {
-            recording: true,
-            elapsed_secs: active.elapsed_secs(),
-        });
+    {
+        let rec_slot = audio.recording.lock();
+        if rec_slot.is_some() {
+            drop(rec_slot);
+            return Ok(read_recording_status(&audio));
+        }
     }
     let sr = audio.output_status().sample_rate.max(8000);
-    let (active, tap_tx) = ActiveRecording::start(sr)?;
-    audio.engine.lock().set_recorder_tap(Some(tap_tx));
-    *rec_slot = Some(active);
-    Ok(RecordingStatusPayload {
-        recording: true,
-        elapsed_secs: 0,
-    })
+    let (active, tap_tx, started_ms) = ActiveRecording::start(sr, false)?;
+    audio.engine.lock().arm_recording_count_in(tap_tx, started_ms);
+    *audio.recording.lock() = Some(active);
+    Ok(read_recording_status(&audio))
+}
+
+#[tauri::command]
+pub fn cancel_recording_count_in(audio: State<'_, AudioHost>) -> RecordingStatusPayload {
+    audio.engine.lock().cancel_recording_count_in();
+    if let Some(active) = audio.recording.lock().take() {
+        let (_, _, pcm_path) = active.stop();
+        let _ = fs::remove_file(pcm_path);
+    }
+    read_recording_status(&audio)
 }
 
 #[tauri::command]
 pub fn get_recording_status(audio: State<'_, AudioHost>) -> RecordingStatusPayload {
-    let rec_slot = audio.recording.lock();
-    match rec_slot.as_ref() {
-        Some(active) => RecordingStatusPayload {
-            recording: true,
-            elapsed_secs: active.elapsed_secs(),
-        },
-        None => RecordingStatusPayload {
-            recording: false,
-            elapsed_secs: 0,
-        },
-    }
+    read_recording_status(&audio)
 }
 
 #[tauri::command]
@@ -509,4 +607,32 @@ pub fn request_close(app: AppHandle) {
 #[tauri::command]
 pub fn hide_overlay_after_animation(app: AppHandle) {
     finalize_hide_overlay(&app);
+}
+
+#[tauri::command]
+pub fn get_update_status(state: State<'_, UpdateState>) -> Option<UpdateInfo> {
+    state.0.lock().clone()
+}
+
+#[tauri::command]
+pub async fn install_update(app: AppHandle) -> Result<(), String> {
+    let info = app
+        .state::<UpdateState>()
+        .0
+        .lock()
+        .clone()
+        .ok_or_else(|| "No pending update is available.".to_string())?;
+
+    let script_path = tauri::async_runtime::spawn_blocking(move || download_and_stage_update(&info))
+        .await
+        .map_err(|e| format!("Update download task failed: {e}"))??;
+
+    spawn_updater_helper(&script_path)?;
+    quit_application(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    quit_application(&app);
 }

@@ -1,6 +1,40 @@
-use super::dsp_primitives::{Biquad, FilterKind};
+use super::dsp_primitives::{soft_clip, Biquad, FilterKind};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+use std::f32::consts::TAU;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrumKitStyle {
+    Acoustic = 0,
+    Brushed = 1,
+    BoomBap = 2,
+}
+
+impl DrumKitStyle {
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "brushed" => Self::Brushed,
+            "boombap" => Self::BoomBap,
+            _ => Self::Acoustic,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Acoustic => "acoustic",
+            Self::Brushed => "brushed",
+            Self::BoomBap => "boombap",
+        }
+    }
+
+    pub fn display_label(self) -> &'static str {
+        match self {
+            Self::Acoustic => "Acoustic Kit",
+            Self::Brushed => "Brushed Jazz Kit",
+            Self::BoomBap => "Boom-Bap Kit",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrumId {
@@ -16,13 +50,25 @@ pub enum DrumId {
     Ride = 9,
 }
 
-#[derive(Debug, Clone)]
-struct SampleBank {
-    samples: Vec<Vec<f32>>,
-    src_rate: f32,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PercId {
+    Shaker1 = 0,
+    Shaker2 = 1,
+    Tambourine = 2,
+    TomLow = 3,
+    TomMid = 4,
+    BongoHi = 5,
+    BongoLo = 6,
+    Snap = 7,
 }
 
-fn decode_wav_mono_f32(bytes: &[u8]) -> Result<(Vec<f32>, f32), &'static str> {
+#[derive(Debug, Clone)]
+pub(crate) struct SampleBank {
+    pub(crate) samples: Vec<Vec<f32>>,
+    pub(crate) src_rate: f32,
+}
+
+pub(crate) fn decode_wav_mono_f32(bytes: &[u8]) -> Result<(Vec<f32>, f32), &'static str> {
     if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return Err("Invalid WAV header");
     }
@@ -65,28 +111,90 @@ fn decode_wav_mono_f32(bytes: &[u8]) -> Result<(Vec<f32>, f32), &'static str> {
     Ok((out, sample_rate))
 }
 
-impl SampleBank {
+fn load_blobs(blobs: &[&[u8]]) -> SampleBank {
+    let mut samples = Vec::with_capacity(blobs.len());
+    let mut src_rate = 44100.0;
+    for blob in blobs {
+        let (pcm, sr) = decode_wav_mono_f32(blob).expect("Embedded CC0 WAV must be valid");
+        src_rate = sr;
+        samples.push(pcm);
+    }
+    SampleBank { samples, src_rate }
+}
+
+struct MultiKitBanks {
+    acoustic: SampleBank,
+    brushed: SampleBank,
+    boombap: SampleBank,
+    perc: SampleBank,
+}
+
+impl MultiKitBanks {
     fn load() -> Self {
-        let blobs: [&[u8]; 10] = [
-            include_bytes!("../../assets/drums/kick_hard.wav"),
-            include_bytes!("../../assets/drums/kick_soft.wav"),
-            include_bytes!("../../assets/drums/snare_snap.wav"),
-            include_bytes!("../../assets/drums/snare_dusty.wav"),
-            include_bytes!("../../assets/drums/rimshot.wav"),
-            include_bytes!("../../assets/drums/hat_closed_1.wav"),
-            include_bytes!("../../assets/drums/hat_closed_2.wav"),
-            include_bytes!("../../assets/drums/hat_open.wav"),
-            include_bytes!("../../assets/drums/hat_pedal.wav"),
-            include_bytes!("../../assets/drums/ride.wav"),
-        ];
-        let mut samples = Vec::with_capacity(10);
-        let mut src_rate = 44100.0;
-        for blob in blobs {
-            let (pcm, sr) = decode_wav_mono_f32(blob).expect("Embedded CC0 drum WAV must be valid");
-            src_rate = sr;
-            samples.push(pcm);
+        let acoustic = load_blobs(&[
+            include_bytes!("../../assets/drums/acoustic/kick_hard.wav"),
+            include_bytes!("../../assets/drums/acoustic/kick_soft.wav"),
+            include_bytes!("../../assets/drums/acoustic/snare_snap.wav"),
+            include_bytes!("../../assets/drums/acoustic/snare_dusty.wav"),
+            include_bytes!("../../assets/drums/acoustic/rimshot.wav"),
+            include_bytes!("../../assets/drums/acoustic/hat_closed_1.wav"),
+            include_bytes!("../../assets/drums/acoustic/hat_closed_2.wav"),
+            include_bytes!("../../assets/drums/acoustic/hat_open.wav"),
+            include_bytes!("../../assets/drums/acoustic/hat_pedal.wav"),
+            include_bytes!("../../assets/drums/acoustic/ride.wav"),
+        ]);
+
+        let brushed = load_blobs(&[
+            include_bytes!("../../assets/drums/brushed/kick.wav"),
+            include_bytes!("../../assets/drums/brushed/kick.wav"),
+            include_bytes!("../../assets/drums/brushed/snare_brush_tap.wav"),
+            include_bytes!("../../assets/drums/brushed/snare_brush_swish.wav"),
+            include_bytes!("../../assets/drums/brushed/snare_brush_tap.wav"),
+            include_bytes!("../../assets/drums/brushed/hat_closed.wav"),
+            include_bytes!("../../assets/drums/brushed/hat_closed.wav"),
+            include_bytes!("../../assets/drums/brushed/hat_open.wav"),
+            include_bytes!("../../assets/drums/brushed/hat_closed.wav"),
+            include_bytes!("../../assets/drums/brushed/ride.wav"),
+        ]);
+
+        let boombap = load_blobs(&[
+            include_bytes!("../../assets/drums/boombap/kick_fat.wav"),
+            include_bytes!("../../assets/drums/boombap/kick_punch.wav"),
+            include_bytes!("../../assets/drums/boombap/snare_crack.wav"),
+            include_bytes!("../../assets/drums/boombap/snare_clap.wav"),
+            include_bytes!("../../assets/drums/acoustic/rimshot.wav"),
+            include_bytes!("../../assets/drums/boombap/hat_tight_1.wav"),
+            include_bytes!("../../assets/drums/boombap/hat_tight_2.wav"),
+            include_bytes!("../../assets/drums/boombap/hat_open.wav"),
+            include_bytes!("../../assets/drums/boombap/hat_tight_2.wav"),
+            include_bytes!("../../assets/drums/acoustic/ride.wav"),
+        ]);
+
+        let perc = load_blobs(&[
+            include_bytes!("../../assets/drums/perc/shaker_1.wav"),
+            include_bytes!("../../assets/drums/perc/shaker_2.wav"),
+            include_bytes!("../../assets/drums/perc/tambourine.wav"),
+            include_bytes!("../../assets/drums/perc/tom_low.wav"),
+            include_bytes!("../../assets/drums/perc/tom_mid.wav"),
+            include_bytes!("../../assets/drums/perc/bongo_hi.wav"),
+            include_bytes!("../../assets/drums/perc/bongo_lo.wav"),
+            include_bytes!("../../assets/drums/perc/snap.wav"),
+        ]);
+
+        Self {
+            acoustic,
+            brushed,
+            boombap,
+            perc,
         }
-        Self { samples, src_rate }
+    }
+
+    fn kit_bank(&self, kit: DrumKitStyle) -> &SampleBank {
+        match kit {
+            DrumKitStyle::Acoustic => &self.acoustic,
+            DrumKitStyle::Brushed => &self.brushed,
+            DrumKitStyle::BoomBap => &self.boombap,
+        }
     }
 }
 
@@ -94,14 +202,23 @@ impl SampleBank {
 struct DrumVoice {
     active: bool,
     age: u64,
-    id: DrumId,
+    is_perc: bool,
+    kit: DrumKitStyle,
+    sample_idx: usize,
     pos: f32,
     rate_step: f32,
     gain: f32,
     pan: f32,
     choke_gain: f32,
     choking: bool,
+    is_open_hat: bool,
+    is_kick: bool,
+    transient_env: f32,
+    kick_sub_phase: f32,
+    kick_sub_env: f32,
+    kick_pitch_env: f32,
     tone_lpf: Biquad,
+    transient_bpf: Biquad,
 }
 
 impl DrumVoice {
@@ -109,21 +226,31 @@ impl DrumVoice {
         Self {
             active: false,
             age: 0,
-            id: DrumId::KickHard,
+            is_perc: false,
+            kit: DrumKitStyle::Acoustic,
+            sample_idx: 0,
             pos: 0.0,
             rate_step: 1.0,
             gain: 1.0,
             pan: 0.0,
             choke_gain: 1.0,
             choking: false,
+            is_open_hat: false,
+            is_kick: false,
+            transient_env: 0.0,
+            kick_sub_phase: 0.0,
+            kick_sub_env: 0.0,
+            kick_pitch_env: 0.0,
             tone_lpf: Biquad::new(FilterKind::LowPass, sr, 9000.0, 0.7, 0.0),
+            transient_bpf: Biquad::new(FilterKind::BandPass, sr, 1950.0, 1.15, 0.0),
         }
     }
 }
 
-/// Polyphonic acoustic lofi drum sampler backed by CC0 Virtuosity Drums one-shots.
+/// Polyphonic acoustic, brushed, and boom-bap lofi drum sampler with kick transient attack shaping.
 pub struct AcousticDrumKit {
-    bank: SampleBank,
+    banks: MultiKitBanks,
+    active_kit: DrumKitStyle,
     voices: Vec<DrumVoice>,
     sr: f32,
     rng: ChaCha8Rng,
@@ -135,45 +262,59 @@ pub struct AcousticDrumKit {
 
 impl AcousticDrumKit {
     pub fn new(sr: f32) -> Self {
-        let voices = (0..12).map(|_| DrumVoice::new(sr)).collect();
+        let voices = (0..16).map(|_| DrumVoice::new(sr)).collect();
         Self {
-            bank: SampleBank::load(),
+            banks: MultiKitBanks::load(),
+            active_kit: DrumKitStyle::Acoustic,
             voices,
             sr,
             rng: ChaCha8Rng::seed_from_u64(0xACE1_D407),
             age_counter: 0,
             kick_sc_env: 0.0,
-            bus_lpf_l: Biquad::new(FilterKind::LowPass, sr, 9400.0, 0.70, 0.0),
-            bus_lpf_r: Biquad::new(FilterKind::LowPass, sr, 9400.0, 0.70, 0.0),
+            bus_lpf_l: Biquad::new(FilterKind::LowPass, sr, 9800.0, 0.70, 0.0),
+            bus_lpf_r: Biquad::new(FilterKind::LowPass, sr, 9800.0, 0.70, 0.0),
         }
     }
 
     pub fn set_sample_rate(&mut self, sr: f32) {
         self.sr = sr;
-        self.bus_lpf_l.configure(FilterKind::LowPass, sr, 9400.0, 0.70, 0.0);
-        self.bus_lpf_r.configure(FilterKind::LowPass, sr, 9400.0, 0.70, 0.0);
+        self.bus_lpf_l.configure(FilterKind::LowPass, sr, 9800.0, 0.70, 0.0);
+        self.bus_lpf_r.configure(FilterKind::LowPass, sr, 9800.0, 0.70, 0.0);
+    }
+
+    pub fn set_kit(&mut self, kit: DrumKitStyle) {
+        self.active_kit = kit;
     }
 
     pub fn trigger_kick(&mut self, velocity: f32) {
         let vel = velocity.clamp(0.1, 1.0);
-        let id = if vel >= 0.72 { DrumId::KickHard } else { DrumId::KickSoft };
+        let id = if vel >= 0.70 { DrumId::KickHard } else { DrumId::KickSoft };
         self.kick_sc_env = self.kick_sc_env.max(vel);
         let pitch_var = self.rng.gen_range(0.985..1.015);
-        self.spawn_voice(id, vel * 0.96, 0.0, pitch_var, 5800.0 + vel * 2400.0);
+        self.spawn_voice(
+            false,
+            id as usize,
+            vel * 1.22,
+            0.0,
+            pitch_var,
+            6800.0 + vel * 2400.0,
+            false,
+            true,
+        );
     }
 
     pub fn trigger_snare(&mut self, velocity: f32, is_rim: bool) {
         let vel = velocity.clamp(0.1, 1.0);
         let id = if is_rim {
             DrumId::Rimshot
-        } else if vel >= 0.74 {
+        } else if vel >= 0.72 {
             DrumId::SnareSnap
         } else {
             DrumId::SnareDusty
         };
         let pitch_var = self.rng.gen_range(0.98..1.02);
-        let cutoff = if is_rim { 7600.0 } else { 7200.0 + vel * 2600.0 };
-        self.spawn_voice(id, vel * 0.86, 0.06, pitch_var, cutoff);
+        let cutoff = if is_rim { 7800.0 } else { 7400.0 + vel * 2600.0 };
+        self.spawn_voice(false, id as usize, vel * 0.94, 0.06, pitch_var, cutoff, false, false);
     }
 
     pub fn trigger_hat(&mut self, velocity: f32, open: bool, bright_shift: f32) {
@@ -181,7 +322,7 @@ impl AcousticDrumKit {
         if !open {
             // Closed or pedal hat chokes ringing open hi-hats cleanly over ~15ms.
             for v in &mut self.voices {
-                if v.active && v.id == DrumId::HatOpen {
+                if v.active && v.is_open_hat {
                     v.choking = true;
                 }
             }
@@ -196,17 +337,39 @@ impl AcousticDrumKit {
             DrumId::HatClosed2
         };
         let pitch_var = self.rng.gen_range(0.97..1.03);
-        let cutoff = (7600.0 + bright_shift * 1400.0 + vel * 1200.0).clamp(5800.0, 10800.0);
-        self.spawn_voice(id, vel * 0.62, -0.14, pitch_var, cutoff);
+        let cutoff = (7800.0 + bright_shift * 1400.0 + vel * 1200.0).clamp(5800.0, 11000.0);
+        self.spawn_voice(false, id as usize, vel * 0.66, -0.14, pitch_var, cutoff, open, false);
     }
 
     pub fn trigger_ride(&mut self, velocity: f32) {
         let vel = velocity.clamp(0.1, 1.0);
         let pitch_var = self.rng.gen_range(0.985..1.015);
-        self.spawn_voice(DrumId::Ride, vel * 0.56, 0.18, pitch_var, 8800.0);
+        self.spawn_voice(false, DrumId::Ride as usize, vel * 0.56, 0.18, pitch_var, 8800.0, false, false);
     }
 
-    fn spawn_voice(&mut self, id: DrumId, gain: f32, pan: f32, pitch_scale: f32, lpf_hz: f32) {
+    pub fn trigger_perc(&mut self, id: PercId, velocity: f32, pan: f32) {
+        let vel = velocity.clamp(0.08, 1.0);
+        let pitch_var = self.rng.gen_range(0.97..1.03);
+        let cutoff = match id {
+            PercId::TomLow | PercId::BongoLo => 3800.0,
+            PercId::TomMid | PercId::BongoHi => 5400.0,
+            _ => 8600.0,
+        };
+        self.spawn_voice(true, id as usize, vel * 0.64, pan, pitch_var, cutoff, false, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_voice(
+        &mut self,
+        is_perc: bool,
+        sample_idx: usize,
+        gain: f32,
+        pan: f32,
+        pitch_scale: f32,
+        lpf_hz: f32,
+        is_open_hat: bool,
+        is_kick: bool,
+    ) {
         self.age_counter += 1;
         let idx = self
             .voices
@@ -221,19 +384,36 @@ impl AcousticDrumKit {
                     .unwrap_or(0)
             });
 
-        let step = (self.bank.src_rate / self.sr.max(8000.0)) * pitch_scale;
+        let src_rate = if is_perc {
+            self.banks.perc.src_rate
+        } else {
+            self.banks.kit_bank(self.active_kit).src_rate
+        };
+        let step = (src_rate / self.sr.max(8000.0)) * pitch_scale;
         let v = &mut self.voices[idx];
         v.active = true;
         v.age = self.age_counter;
-        v.id = id;
+        v.is_perc = is_perc;
+        v.kit = self.active_kit;
+        v.sample_idx = sample_idx;
         v.pos = 0.0;
         v.rate_step = step;
         v.gain = gain;
         v.pan = pan.clamp(-0.6, 0.6);
         v.choke_gain = 1.0;
         v.choking = false;
+        v.is_open_hat = is_open_hat;
+        v.is_kick = is_kick;
+        v.transient_env = if is_kick { 1.0 } else { 0.0 };
+        v.kick_sub_phase = 0.0;
+        v.kick_sub_env = if is_kick { 1.0 } else { 0.0 };
+        v.kick_pitch_env = if is_kick { 1.0 } else { 0.0 };
         v.tone_lpf.reset();
         v.tone_lpf.configure(FilterKind::LowPass, self.sr, lpf_hz, 0.72, 0.0);
+        if is_kick {
+            v.transient_bpf.reset();
+            v.transient_bpf.configure(FilterKind::BandPass, self.sr, 1950.0, 1.15, 0.0);
+        }
     }
 
     /// Returns `(left, right, kick_sidechain_env)`.
@@ -243,6 +423,9 @@ impl AcousticDrumKit {
         self.kick_sc_env *= (-1.0 / (0.12 * sr)).exp();
 
         let choke_decay = (-1.0 / (0.015 * sr)).exp();
+        let transient_decay = (-1.0 / (0.013 * sr)).exp();
+        let kick_pitch_decay = (-1.0 / (0.055 * sr)).exp();
+        let kick_sub_decay = (-1.0 / (0.095 * sr)).exp();
         let mut sum_l = 0.0;
         let mut sum_r = 0.0;
 
@@ -250,7 +433,12 @@ impl AcousticDrumKit {
             if !v.active {
                 continue;
             }
-            let buf = &self.bank.samples[v.id as usize];
+            let bank = if v.is_perc {
+                &self.banks.perc
+            } else {
+                self.banks.kit_bank(v.kit)
+            };
+            let buf = &bank.samples[v.sample_idx];
             let i0 = v.pos as usize;
             if i0 + 1 >= buf.len() {
                 v.active = false;
@@ -268,14 +456,38 @@ impl AcousticDrumKit {
                 }
             }
 
-            let shaped = v.tone_lpf.process(raw) * v.gain * v.choke_gain;
+            let mut shaped = v.tone_lpf.process(raw);
+            if v.is_kick {
+                // Warm pitched sub chest thump (118Hz -> 52Hz) plus beater knock transient
+                let sub_hz = 52.0 + 66.0 * v.kick_pitch_env;
+                v.kick_sub_phase = (v.kick_sub_phase + sub_hz / sr) % 1.0;
+                let kit_sub_gain = match v.kit {
+                    DrumKitStyle::BoomBap => 0.26,
+                    DrumKitStyle::Acoustic => 0.20,
+                    DrumKitStyle::Brushed => 0.13,
+                };
+                let sub_body = (v.kick_sub_phase * TAU).sin() * v.kick_sub_env * kit_sub_gain;
+                v.kick_pitch_env *= kick_pitch_decay;
+                v.kick_sub_env *= kick_sub_decay;
+
+                let click = v.transient_bpf.process(raw) * 1.65 * v.transient_env;
+                let punch_mult = 1.0 + v.transient_env * 0.72;
+                shaped = soft_clip(shaped * punch_mult + click + sub_body, 0.12);
+                v.transient_env *= transient_decay;
+            }
+            shaped *= v.gain * v.choke_gain;
+
             let l_gain = ((1.0 - v.pan) * 0.5).sqrt();
             let r_gain = ((1.0 + v.pan) * 0.5).sqrt();
             sum_l += shaped * l_gain;
             sum_r += shaped * r_gain;
         }
 
-        (self.bus_lpf_l.process(sum_l), self.bus_lpf_r.process(sum_r), sc)
+        (
+            self.bus_lpf_l.process(sum_l) * 1.18,
+            self.bus_lpf_r.process(sum_r) * 1.18,
+            sc,
+        )
     }
 }
 
@@ -284,26 +496,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_ten_cc0_drum_samples_decode_and_render_cleanly() {
+    fn all_kits_and_percussion_decode_and_render_cleanly() {
         let mut kit = AcousticDrumKit::new(48000.0);
-        assert_eq!(kit.bank.samples.len(), 10);
-        for (i, s) in kit.bank.samples.iter().enumerate() {
-            assert!(s.len() > 2000, "Drum sample {i} unexpectedly short: {}", s.len());
-            let peak = s.iter().fold(0.0_f32, |m, &x| m.max(x.abs()));
-            assert!(peak > 0.05 && peak <= 1.0, "Drum sample {i} invalid peak: {peak}");
+        for bank in [&kit.banks.acoustic, &kit.banks.brushed, &kit.banks.boombap, &kit.banks.perc] {
+            for (i, s) in bank.samples.iter().enumerate() {
+                assert!(s.len() > 2000, "Drum/perc sample {i} unexpectedly short: {}", s.len());
+                let peak = s.iter().fold(0.0_f32, |m, &x| m.max(x.abs()));
+                assert!(peak > 0.05 && peak <= 1.0, "Sample {i} invalid peak: {peak}");
+            }
         }
 
-        kit.trigger_kick(0.9);
-        kit.trigger_snare(0.85, false);
-        kit.trigger_hat(0.7, false, 0.0);
-        kit.trigger_ride(0.6);
+        for style in [DrumKitStyle::Acoustic, DrumKitStyle::Brushed, DrumKitStyle::BoomBap] {
+            kit.set_kit(style);
+            kit.trigger_kick(0.92);
+            kit.trigger_snare(0.85, false);
+            kit.trigger_hat(0.7, false, 0.0);
+            kit.trigger_ride(0.6);
+            kit.trigger_perc(PercId::Shaker1, 0.6, 0.25);
 
-        let mut max_out = 0.0_f32;
-        for _ in 0..8000 {
-            let (l, r, _) = kit.next_sample();
-            assert!(l.is_finite() && r.is_finite());
-            max_out = max_out.max(l.abs().max(r.abs()));
+            let mut max_out = 0.0_f32;
+            let mut max_sc = 0.0_f32;
+            for _ in 0..8000 {
+                let (l, r, sc) = kit.next_sample();
+                assert!(l.is_finite() && r.is_finite() && sc.is_finite());
+                max_out = max_out.max(l.abs().max(r.abs()));
+                max_sc = max_sc.max(sc);
+            }
+            assert!(max_out > 0.05 && max_out < 2.2);
+            assert!(max_sc > 0.8);
         }
-        assert!(max_out > 0.05 && max_out < 1.8);
     }
 }

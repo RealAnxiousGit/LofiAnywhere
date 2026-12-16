@@ -1,14 +1,17 @@
 use super::ambience::AmbienceGen;
-use super::drum_sampler::AcousticDrumKit;
+use super::drum_sampler::{AcousticDrumKit, DrumKitStyle};
 use super::dsp::{MasterDsp, OSCILLOSCOPE_LEN, VISUALIZER_BINS};
 use super::history::TrackSpec;
 use super::radio::build_track_spec;
-use super::sequencer::Sequencer;
+use super::sequencer::{CountInState, Sequencer};
 use super::theory::{encode_vibe_seed, VibeSeed};
-use super::voices::{GuitarBank, LofiBass, RhodesBank, TypingSynth};
+use super::voices::{GuitarBank, KeysTimbre, LeadTimbre, LofiBass, RhodesBank, TypingSynth};
 use crate::config::AppConfig;
+use chrono::Local;
 use crossbeam_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlaybackSnapshot {
@@ -27,6 +30,11 @@ pub struct PlaybackSnapshot {
     pub bar_index: u32,
     pub total_bars: u32,
     pub phase: String,
+    pub kit_label: String,
+    pub keys_label: String,
+    pub lead_label: String,
+    pub comm_attenuated: bool,
+    pub paused_by_media: bool,
     pub vibe_seed: String,
     pub rewind_depth: usize,
 }
@@ -48,11 +56,15 @@ pub struct AudioEngine {
     typing: TypingSynth,
     key_rx: Receiver<KeyEventMsg>,
     recorder_tx: Option<Sender<[f32; 2]>>,
+    pending_recorder_tx: Option<Sender<[f32; 2]>>,
+    pending_started_ms: Option<Arc<AtomicI64>>,
     pub dsp: MasterDsp,
     pub seq: Sequencer,
     pub cfg: AppConfig,
     pub is_ducked: bool,
     pub is_muted: bool,
+    pub comm_attenuated: bool,
+    pub paused_by_media: bool,
     sample_counter: usize,
     bridge_lpf_target: f32,
 }
@@ -78,11 +90,15 @@ impl AudioEngine {
             typing,
             key_rx,
             recorder_tx: None,
+            pending_recorder_tx: None,
+            pending_started_ms: None,
             dsp,
             seq,
             cfg,
             is_ducked: false,
             is_muted: false,
+            comm_attenuated: false,
+            paused_by_media: false,
             sample_counter: 0,
             bridge_lpf_target: 18000.0,
         }
@@ -105,6 +121,43 @@ impl AudioEngine {
 
     pub fn set_recorder_tap(&mut self, tx: Option<Sender<[f32; 2]>>) {
         self.recorder_tx = tx;
+        if self.recorder_tx.is_none() {
+            self.pending_recorder_tx = None;
+            self.pending_started_ms = None;
+            self.seq.cancel_count_in();
+        }
+    }
+
+    pub fn arm_recording_count_in(&mut self, tx: Sender<[f32; 2]>, started_ms: Arc<AtomicI64>) {
+        if !self.seq.is_playing {
+            self.set_playing(true);
+            self.paused_by_media = false;
+        }
+        self.recorder_tx = None;
+        self.pending_recorder_tx = Some(tx);
+        self.pending_started_ms = Some(started_ms);
+        self.seq.arm_count_in();
+    }
+
+    pub fn cancel_recording_count_in(&mut self) {
+        self.pending_recorder_tx = None;
+        self.pending_started_ms = None;
+        self.seq.cancel_count_in();
+    }
+
+    pub fn recording_count_in_status(&self) -> (bool, bool, Option<u32>) {
+        let recording = self.recorder_tx.is_some();
+        match self.seq.count_in {
+            CountInState::Idle => (recording, false, None),
+            CountInState::WaitingForBar => (false, true, None),
+            CountInState::Counting { beat_number } => (false, false, Some(beat_number)),
+            CountInState::ArmOnNextDownbeat => (false, false, Some(1)),
+        }
+    }
+
+    pub fn set_comm_attenuation(&mut self, ducked: bool, target_gain: f32) {
+        self.comm_attenuated = ducked;
+        self.dsp.set_comm_attenuation(target_gain);
     }
 
     pub fn sync_config(&mut self, cfg: AppConfig) {
@@ -118,12 +171,14 @@ impl AudioEngine {
 
     pub fn toggle_play(&mut self) -> bool {
         self.seq.is_playing = !self.seq.is_playing;
+        self.paused_by_media = false;
         self.dsp.set_playing(self.seq.is_playing);
         self.seq.is_playing
     }
 
     pub fn set_playing(&mut self, playing: bool) {
         self.seq.is_playing = playing;
+        self.paused_by_media = false;
         self.dsp.set_playing(playing);
     }
 
@@ -189,6 +244,11 @@ impl AudioEngine {
             bar_index: self.seq.bar_index + 1,
             total_bars: t.total_bars,
             phase: self.seq.current_phase().as_str().to_string(),
+            kit_label: DrumKitStyle::from_str(&t.kit_style).display_label().to_string(),
+            keys_label: KeysTimbre::from_str(&t.keys_timbre).display_label().to_string(),
+            lead_label: LeadTimbre::from_str(&t.lead_timbre).display_label().to_string(),
+            comm_attenuated: self.comm_attenuated,
+            paused_by_media: self.paused_by_media,
             vibe_seed,
             rewind_depth: self.seq.history.len(),
         }
@@ -198,8 +258,12 @@ impl AudioEngine {
         self.dsp.visualizer_snapshot()
     }
 
-    pub fn oscilloscope_frame(&self) -> [f32; OSCILLOSCOPE_LEN] {
-        self.dsp.oscilloscope_snapshot()
+    pub fn oscilloscope_frame_ms(&self, window_ms: f32) -> [f32; OSCILLOSCOPE_LEN] {
+        self.dsp.oscilloscope_snapshot_ms(window_ms)
+    }
+
+    pub fn vibe_energy(&self) -> (f32, f32) {
+        self.dsp.vibe_energy()
     }
 
     #[inline]
@@ -219,6 +283,14 @@ impl AudioEngine {
             &mut self.drums,
             &mut self.bridge_lpf_target,
         );
+        if self.seq.take_recorder_arm_triggered() {
+            if let Some(tx) = self.pending_recorder_tx.take() {
+                self.recorder_tx = Some(tx);
+                if let Some(ms_slot) = self.pending_started_ms.take() {
+                    ms_slot.store(Local::now().timestamp_millis(), Ordering::Release);
+                }
+            }
+        }
         self.dsp.set_bridge_lpf_target(self.bridge_lpf_target);
 
         let piano = if self.cfg.stems.piano.enabled || self.dsp.piano_gain.current() > 0.001 {

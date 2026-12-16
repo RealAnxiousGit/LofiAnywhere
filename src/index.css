@@ -8,63 +8,136 @@
 
 :root,
 [data-theme="amber"] {
-  --bg: #111214;
-  --surface: #1C1E23;
-  --raised: #252830;
-  --border: #353944;
+  --bg: #121316;
+  --surface: #1A1C21;
+  --raised: #22252C;
+  --lcd: #0B0C0E;
+  --border: #2F333E;
   --text: #F0ECE4;
   --muted: #A6A39D;
   --accent: #E89D48;
-  --on-accent: #111214;
-  --danger: #F2726D;
+  --on-accent: #121316;
+  --danger: #E5484D;
 }
 
 [data-theme="vermilion"] {
   --bg: #131012;
-  --surface: #201A1D;
-  --raised: #2A2226;
-  --border: #3D3137;
+  --surface: #1C171A;
+  --raised: #251E22;
+  --lcd: #0C090B;
+  --border: #392D33;
   --text: #F0ECE4;
   --muted: #AEA4A8;
   --accent: #F2635F;
   --on-accent: #131012;
-  --danger: #FF8782;
+  --danger: #FF7873;
 }
 
 [data-theme="emerald"] {
   --bg: #0E1311;
-  --surface: #17211D;
-  --raised: #202E28;
-  --border: #30423A;
+  --surface: #151E1A;
+  --raised: #1D2924;
+  --lcd: #080C0A;
+  --border: #2C3D35;
   --text: #F0ECE4;
   --muted: #A2ADA7;
   --accent: #34D399;
   --on-accent: #0E1311;
-  --danger: #F2726D;
+  --danger: #E5484D;
 }
 
 [data-theme="cobalt"] {
   --bg: #0F1218;
-  --surface: #191E29;
-  --raised: #222938;
-  --border: #333D52;
+  --surface: #161B25;
+  --raised: #1F2634;
+  --lcd: #090C11;
+  --border: #2E384D;
   --text: #F0ECE4;
   --muted: #A3AAB8;
   --accent: #5B9BFF;
   --on-accent: #0F1218;
-  --danger: #F2726D;
+  --danger: #E5484D;
 }
 
 [data-theme="violet"] {
   --bg: #121017;
-  --surface: #1D1926;
-  --raised: #272233;
-  --border: #3A334A;
+  --surface: #1A1722;
+  --raised: #231F2E;
+  --lcd: #0A090E;
+  --border: #362F45;
   --text: #F0ECE4;
   --muted: #AAA4B5;
   --accent: #B482FF;
   --on-accent: #121017;
-  --danger: #F2726D;
+  --danger: #E5484D;
+}
+
+/* Transparent tinted Glass Window variants */
+[data-glass="true"][data-theme="amber"] {
+  --bg: rgba(16, 17, 20, 0.28);
+  --surface: rgba(24, 26, 32, 0.16);
+  --raised: rgba(32, 36, 44, 0.30);
+  --lcd: rgba(10, 11, 14, 0.42);
+  --border: rgba(255, 255, 255, 0.22);
+  --muted: #C8C4BC;
+}
+
+[data-glass="true"][data-theme="vermilion"] {
+  --bg: rgba(19, 15, 17, 0.28);
+  --surface: rgba(28, 22, 26, 0.16);
+  --raised: rgba(37, 29, 34, 0.30);
+  --lcd: rgba(12, 9, 11, 0.42);
+  --border: rgba(255, 225, 230, 0.22);
+  --muted: #CBC2C6;
+}
+
+[data-glass="true"][data-theme="emerald"] {
+  --bg: rgba(13, 19, 17, 0.28);
+  --surface: rgba(20, 30, 26, 0.16);
+  --raised: rgba(28, 41, 36, 0.30);
+  --lcd: rgba(8, 12, 10, 0.42);
+  --border: rgba(215, 255, 238, 0.22);
+  --muted: #C2CCC7;
+}
+
+[data-glass="true"][data-theme="cobalt"] {
+  --bg: rgba(14, 18, 25, 0.28);
+  --surface: rgba(22, 28, 39, 0.16);
+  --raised: rgba(31, 39, 54, 0.30);
+  --lcd: rgba(9, 12, 18, 0.42);
+  --border: rgba(215, 230, 255, 0.23);
+  --muted: #C3CAD6;
+}
+
+[data-glass="true"][data-theme="violet"] {
+  --bg: rgba(18, 15, 24, 0.28);
+  --surface: rgba(26, 22, 35, 0.16);
+  --raised: rgba(35, 30, 48, 0.30);
+  --lcd: rgba(10, 9, 15, 0.42);
+  --border: rgba(235, 220, 255, 0.23);
+  --muted: #C9C3D4;
+}
+
+[data-glass="true"] .deck-shell {
+  background-image: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.11) 0%,
+    rgba(255, 255, 255, 0.02) 44%,
+    rgba(0, 0, 0, 0.08) 100%
+  );
+  box-shadow:
+    0 18px 40px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+}
+
+[data-glass="true"] [role="tab"][aria-selected="true"] {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+[data-glass="true"] button[aria-pressed="true"] {
+  text-shadow: none;
 }
 
 @layer base {
@@ -88,6 +161,7 @@
   summary,
   input[type="range"],
   input[type="checkbox"],
+  input[type="color"],
   label[for],
   [role="tab"],
   [role="switch"],
@@ -114,12 +188,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Smooth overlay enter/exit and in-UI panel transitions */
+/* Hardware pocket chassis shell */
 .deck-shell {
   background-color: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.62);
+  border-radius: 6px;
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   transform-origin: center center;
   transition:
     opacity 135ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -140,14 +214,42 @@
   transition-timing-function: cubic-bezier(0.4, 0, 1, 1);
 }
 
+/* Recessed LCD display bay */
+.hw-lcd {
+  background-color: var(--lcd);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(0, 0, 0, 0.4);
+}
+
+/* Chamfered tactile sampler pad */
+.hw-pad {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease,
+    color 110ms ease,
+    transform 70ms ease;
+}
+
+.hw-pad:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.hw-divider {
+  border-top: 1px solid var(--border);
+}
+
 .tab-panel-enter {
-  animation: tabReveal 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: tabReveal 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes tabReveal {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(3px);
   }
   to {
     opacity: 1;
@@ -155,44 +257,46 @@
   }
 }
 
-/* Tactile hardware sliders */
+/* Recessed linear fader track & machined cap */
 input[type="range"].lofi-slider {
   -webkit-appearance: none;
   appearance: none;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--raised);
+  height: 4px;
+  border-radius: 2px;
+  background: var(--lcd);
   border: 1px solid var(--border);
 }
 
 input[type="range"].lofi-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 14px;
-  height: 14px;
-  border-radius: 3px;
+  width: 10px;
+  height: 16px;
+  border-radius: 2px;
   background: var(--accent);
-  border: 1.5px solid var(--on-accent);
+  border: 1px solid var(--on-accent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
 }
 
-/* Subtle custom scrollbar inside scrollable sections */
+/* Compact recessed scrollbar */
 .deck-scroll {
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
 }
 
 .deck-scroll::-webkit-scrollbar {
-  width: 5px;
+  width: 4px;
 }
 
 .deck-scroll::-webkit-scrollbar-thumb {
   background: var(--border);
-  border-radius: 999px;
+  border-radius: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .deck-shell,
-  .tab-panel-enter {
+  .tab-panel-enter,
+  .hw-pad {
     animation: none !important;
     transition: none !important;
   }

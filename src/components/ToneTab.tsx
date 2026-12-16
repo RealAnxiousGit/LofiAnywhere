@@ -35,15 +35,11 @@ export const ToneTab: React.FC<ToneTabProps> = ({ config, onConfigChange }) => {
 
   return (
     <div className="tab-panel-enter flex flex-col gap-3">
-      {/* 5-Band EQ & Gaming Presets */}
-      <section
-        aria-label="5-band equalizer"
-        className="rounded-lg border p-3"
-        style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
-      >
+      {/* 5-Band Equalizer */}
+      <section aria-label="5-band equalizer">
         <div className="mb-2 flex items-center justify-between">
           <span className="text-xs font-semibold" style={{ color: "var(--text)" }}>
-            5-Band Equalizer
+            5-Band EQ
           </span>
           <button
             type="button"
@@ -51,7 +47,7 @@ export const ToneTab: React.FC<ToneTabProps> = ({ config, onConfigChange }) => {
             className="text-[11px] font-medium underline-offset-2 hover:underline"
             style={{ color: "var(--muted)" }}
           >
-            Reset Flat
+            Reset
           </button>
         </div>
 
@@ -64,7 +60,7 @@ export const ToneTab: React.FC<ToneTabProps> = ({ config, onConfigChange }) => {
                 type="button"
                 aria-pressed={active}
                 onClick={() => void api.setEqPreset(p.id).then(onConfigChange)}
-                className="rounded-md border px-2 py-1.5 text-xs font-medium transition-colors"
+                className="hw-pad px-2 py-1.5 text-xs font-medium"
                 style={{
                   backgroundColor: active ? "var(--accent)" : "var(--raised)",
                   borderColor: active ? "var(--accent)" : "var(--border)",
@@ -77,11 +73,11 @@ export const ToneTab: React.FC<ToneTabProps> = ({ config, onConfigChange }) => {
           })}
         </div>
 
-        <p className="mt-2 text-[11px]" style={{ color: "var(--muted)" }}>
-          {config.eq_preset === "background_focus"
-            ? "Background Focus scoops 1kHz to 4kHz so game footsteps and Discord voice stay clear."
-            : "Adjust bands from -12 dB to +12 dB."}
-        </p>
+        {config.eq_preset === "background_focus" && (
+          <p className="mt-2 text-[11px]" style={{ color: "var(--muted)" }}>
+            Scoops 1kHz-4kHz for clear voice chat and game cues.
+          </p>
+        )}
 
         <div className="mt-3 flex flex-col gap-2">
           {BAND_LABELS.map((freq, idx) => {
@@ -123,14 +119,12 @@ export const ToneTab: React.FC<ToneTabProps> = ({ config, onConfigChange }) => {
         </div>
       </section>
 
-      {/* Master Tape Character & Rhodes Vibrato */}
-      <section
-        aria-label="Master tape character and vibrato"
-        className="rounded-lg border p-3"
-        style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
-      >
+      <div className="hw-divider" />
+
+      {/* Tape Character & Keys Vibrato */}
+      <section aria-label="Master tape character and vibrato">
         <div className="mb-2 text-xs font-semibold" style={{ color: "var(--text)" }}>
-          Instrument & Tape Character
+          Character
         </div>
 
         <div className="flex flex-col gap-2.5">
@@ -164,7 +158,7 @@ export const ToneTab: React.FC<ToneTabProps> = ({ config, onConfigChange }) => {
           <div>
             <div className="mb-1 flex justify-between text-xs">
               <label htmlFor="wobble-slider" style={{ color: "var(--muted)" }}>
-                Tape Wobble (Wow + Flutter)
+                Tape Wobble
               </label>
               <span className="font-mono-readout" style={{ color: "var(--text)" }}>
                 {Math.round(config.tape_wobble * 100)}%
@@ -191,7 +185,7 @@ export const ToneTab: React.FC<ToneTabProps> = ({ config, onConfigChange }) => {
           <div>
             <div className="mb-1 flex justify-between text-xs">
               <label htmlFor="warmth-slider" style={{ color: "var(--muted)" }}>
-                Saturation Warmth
+                Warmth
               </label>
               <span className="font-mono-readout" style={{ color: "var(--text)" }}>
                 {Math.round(config.warmth * 100)}%
@@ -218,7 +212,7 @@ export const ToneTab: React.FC<ToneTabProps> = ({ config, onConfigChange }) => {
           <div>
             <div className="mb-1 flex justify-between text-xs">
               <label htmlFor="lpf-slider" style={{ color: "var(--muted)" }}>
-                Master Low-Pass Cutoff
+                Low-Pass
               </label>
               <span className="font-mono-readout" style={{ color: "var(--text)" }}>
                 {(config.master_lpf_hz / 1000).toFixed(1)} kHz

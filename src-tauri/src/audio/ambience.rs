@@ -132,8 +132,8 @@ impl AmbienceGen {
 
         let vinyl = if need_vinyl {
             // Very light high-passed needle surface hiss
-            let hiss_l = self.vinyl_lpf_l.process(self.vinyl_hpf_l.process(pl)) * 0.036;
-            let hiss_r = self.vinyl_lpf_r.process(self.vinyl_hpf_r.process(pr)) * 0.036;
+            let hiss_l = self.vinyl_lpf_l.process(self.vinyl_hpf_l.process(pl)) * 0.044;
+            let hiss_r = self.vinyl_lpf_r.process(self.vinyl_hpf_r.process(pr)) * 0.044;
 
             // Ultra-short crisp stylus ticks (~5/sec) and rare micro-pops (~0.8/sec)
             let roll: f32 = self.rng.gen();
@@ -150,8 +150,8 @@ impl AmbienceGen {
             self.tick_env *= (-1.0 / (0.00045 * sr)).exp();
             self.pop_env *= (-1.0 / (0.0014 * sr)).exp();
 
-            let tick_sig = self.tick_hpf.process(wl * self.tick_env) * 0.34;
-            let pop_sig = self.pop_bpf.process(wr * self.pop_env) * 0.36;
+            let tick_sig = self.tick_hpf.process(wl * self.tick_env) * 0.42;
+            let pop_sig = self.pop_bpf.process(wr * self.pop_env) * 0.44;
 
             let tl = tick_sig * (1.0 - self.tick_pan * 0.5) + pop_sig * (1.0 - self.pop_pan * 0.5);
             let tr = tick_sig * (1.0 + self.tick_pan * 0.5) + pop_sig * (1.0 + self.pop_pan * 0.5);
@@ -167,8 +167,8 @@ impl AmbienceGen {
             let swell_r = 0.84 + 0.16 * (self.rain_lfo_b * TAU).sin();
 
             // Soft distant rain wash (restrained so droplets lead the texture)
-            let wash_l = self.rain_wash_lpf_l.process(self.rain_wash_hpf_l.process(pl)) * 0.16 * swell_l;
-            let wash_r = self.rain_wash_lpf_r.process(self.rain_wash_hpf_r.process(pr)) * 0.16 * swell_r;
+            let wash_l = self.rain_wash_lpf_l.process(self.rain_wash_hpf_l.process(pl)) * 0.19 * swell_l;
+            let wash_r = self.rain_wash_lpf_r.process(self.rain_wash_hpf_r.process(pr)) * 0.19 * swell_r;
 
             // Spawn ~42 individual stereo droplets per second across 1.8kHz..6.2kHz
             if self.rng.gen::<f32>() < 42.0 / sr {
@@ -195,7 +195,7 @@ impl AmbienceGen {
                     d.active = false;
                     continue;
                 }
-                let sig = d.bpf.process(wl * d.env) * 0.55;
+                let sig = d.bpf.process(wl * d.env) * 0.62;
                 let lg = ((1.0 - d.pan) * 0.5).sqrt();
                 let rg = ((1.0 + d.pan) * 0.5).sqrt();
                 drop_l += sig * lg;

@@ -1,15 +1,17 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { CassetteMark, CloseIcon, PinIcon, VibeWaveIcon } from "./components/Icons";
+import { CassetteMark, CloseIcon, DownloadIcon, PinIcon, VibeWaveIcon } from "./components/Icons";
 import { MixerTab } from "./components/MixerTab";
 import { PlayTab } from "./components/PlayTab";
 import { SettingsTab } from "./components/SettingsTab";
 import { ToneTab } from "./components/ToneTab";
+import { UpdateModal } from "./components/UpdateModal";
 import type {
   AppConfig,
   AudioDeviceList,
   AudioEngineStatus,
   PlaybackSnapshot,
+  UpdateInfo,
 } from "./types";
 
 type MainTab = "play" | "mixer" | "tone" | "settings";
@@ -36,11 +38,29 @@ export const App: React.FC = () => {
   const [isRecordingKey, setIsRecordingKey] = useState(false);
 
   const [vibeActive, setVibeActive] = useState(false);
+  const [vibeBusy, setVibeBusy] = useState(false);
   const [isRecordingSession, setIsRecordingSession] = useState(false);
+  const [countInWaiting, setCountInWaiting] = useState(false);
+  const [countInBeat, setCountInBeat] = useState<number | null>(null);
   const [recordingSecs, setRecordingSecs] = useState(0);
   const [isExporting, setIsExporting] = useState(false);
   const [savedBannerPath, setSavedBannerPath] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const autoOpenedUpdateRef = useRef(false);
+
+  const applyUpdateNotice = useCallback((info: UpdateInfo | null) => {
+    if (!info) return;
+    setUpdateInfo(info);
+    if (!autoOpenedUpdateRef.current) {
+      autoOpenedUpdateRef.current = true;
+      setShowUpdateModal(true);
+    }
+  }, []);
 
   const hydrateAll = useCallback(async () => {
     try {
@@ -54,6 +74,8 @@ export const App: React.FC = () => {
       setDevices(payload.devices);
       setVibeActive(payload.vibe_active);
       setIsRecordingSession(payload.recording);
+      setCountInWaiting(payload.count_in_waiting);
+      setCountInBeat(payload.count_in_beat);
       setRecordingSecs(payload.recording_secs);
       setLoadError(null);
     } catch (err) {
@@ -63,28 +85,34 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void hydrateAll();
-  }, [hydrateAll]);
+    void api.getUpdateStatus().then(applyUpdateNotice);
+  }, [hydrateAll, applyUpdateNotice]);
 
   useEffect(() => {
     if (!config) return;
     document.documentElement.setAttribute("data-theme", config.theme);
+    document.documentElement.setAttribute("data-glass", config.glass_window ? "true" : "false");
   }, [config]);
 
-  // Live elapsed timer tick while recording a session
+  // Fast 100ms poll during bar-synced count-in, 500ms elapsed timer tick while recording
+  const isCountingIn = countInWaiting || countInBeat !== null;
   useEffect(() => {
-    if (!isRecordingSession) return;
+    if (!isRecordingSession && !isCountingIn) return;
+    const intervalMs = isCountingIn ? 95 : 500;
     const id = window.setInterval(() => {
       if (isBrowserPreview) {
-        setRecordingSecs((s) => s + 1);
+        if (isRecordingSession) setRecordingSecs((s) => s + 1);
       } else {
         void api.getRecordingStatus().then((st) => {
           setIsRecordingSession(st.recording);
+          setCountInWaiting(st.count_in_waiting);
+          setCountInBeat(st.count_in_beat);
           setRecordingSecs(st.elapsed_secs);
         });
       }
-    }, 500);
+    }, intervalMs);
     return () => window.clearInterval(id);
-  }, [isRecordingSession, isBrowserPreview]);
+  }, [isRecordingSession, isCountingIn, isBrowserPreview]);
 
   // Poll playback telemetry every 450ms only while UI is mounted and visible
   useEffect(() => {
@@ -100,8 +128,10 @@ export const App: React.FC = () => {
     let unlistenOpen: (() => void) | undefined;
     let unlistenClose: (() => void) | undefined;
     let unlistenPlayback: (() => void) | undefined;
+    let unlistenConfig: (() => void) | undefined;
     let unlistenSaved: (() => void) | undefined;
     let unlistenDevice: (() => void) | undefined;
+    let unlistenUpdate: (() => void) | undefined;
 
     void api.listenEvent<boolean>("overlay:open", () => {
       setMotionState("open");
@@ -125,6 +155,12 @@ export const App: React.FC = () => {
       unlistenPlayback = fn;
     });
 
+    void api.listenEvent<void>("config:changed", () => {
+      void hydrateAll();
+    }).then((fn) => {
+      unlistenConfig = fn;
+    });
+
     void api.listenEvent<string>("session:saved", (path) => {
       setSavedBannerPath(path);
       window.setTimeout(() => setSavedBannerPath(null), 6500);
@@ -138,33 +174,64 @@ export const App: React.FC = () => {
       unlistenDevice = fn;
     });
 
+    void api.listenEvent<UpdateInfo>("app:update-available", (info) => {
+      applyUpdateNotice(info);
+    }).then((fn) => {
+      unlistenUpdate = fn;
+    });
+
     return () => {
       unlistenOpen?.();
       unlistenClose?.();
       unlistenPlayback?.();
+      unlistenConfig?.();
       unlistenSaved?.();
       unlistenDevice?.();
+      unlistenUpdate?.();
     };
-  }, [hydrateAll]);
+  }, [hydrateAll, applyUpdateNotice]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !isRecordingKey) {
-        void api.requestClose();
+        if (showUpdateModal) {
+          if (!updating) setShowUpdateModal(false);
+          return;
+        }
+        if (vibeActive && config?.vibe.layer === "screensaver") {
+          void api.exitScreensaver();
+        } else {
+          void api.requestClose();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isRecordingKey]);
+  }, [isRecordingKey, showUpdateModal, updating, vibeActive, config?.vibe.layer]);
 
   const handleToggleRecord = async () => {
     if (isExporting) return;
     setExportError(null);
 
+    if (isCountingIn) {
+      try {
+        const st = await api.cancelRecordingCountIn();
+        setIsRecordingSession(st.recording);
+        setCountInWaiting(st.count_in_waiting);
+        setCountInBeat(st.count_in_beat);
+        setRecordingSecs(0);
+      } catch (err) {
+        setExportError(err instanceof Error ? err.message : "Could not cancel count-in.");
+      }
+      return;
+    }
+
     if (!isRecordingSession) {
       try {
         const st = await api.startSessionRecording();
         setIsRecordingSession(st.recording);
+        setCountInWaiting(st.count_in_waiting);
+        setCountInBeat(st.count_in_beat);
         setRecordingSecs(st.elapsed_secs);
       } catch (err) {
         setExportError(err instanceof Error ? err.message : "Could not start session recording.");
@@ -200,26 +267,44 @@ export const App: React.FC = () => {
   };
 
   const handleToggleVibe = async () => {
+    if (vibeBusy) return;
+    setVibeBusy(true);
+    setExportError(null);
     try {
       const active = await api.toggleVibe(!vibeActive);
       setVibeActive(active);
     } catch (err) {
       setExportError(err instanceof Error ? err.message : "Failed to toggle Vibe Mode.");
+    } finally {
+      setVibeBusy(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (updating || !updateInfo) return;
+    setShowUpdateModal(true);
+    setUpdateError(null);
+    setUpdating(true);
+    try {
+      await api.installUpdate();
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : "Failed to download and install update.");
+      setUpdating(false);
     }
   };
 
   return (
     <div
       data-motion={motionState}
-      className="deck-shell flex h-[532px] w-[360px] flex-col overflow-hidden"
+      className="deck-shell relative flex h-[532px] w-[360px] flex-col overflow-hidden"
     >
-      {/* Draggable Header (52px tall so recording timer fits cleanly below Record icon) */}
+      {/* Tactile Hardware Chassis Header */}
       <header
         data-tauri-drag-region
-        className="flex h-[52px] shrink-0 items-center justify-between border-b px-3"
+        className="flex h-[48px] shrink-0 items-center justify-between border-b px-2.5"
         style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
       >
-        <div data-tauri-drag-region className="flex items-center gap-2">
+        <div data-tauri-drag-region className="flex items-center gap-1.5">
           <span style={{ color: "var(--accent)" }}>
             <CassetteMark className="h-4 w-4" />
           </span>
@@ -228,17 +313,18 @@ export const App: React.FC = () => {
           </h1>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          {/* Vibe Mode Toggle Button */}
+        <div className="flex items-center gap-1">
+          {/* Vibe Mode Toggle */}
           <button
             type="button"
+            disabled={vibeBusy}
             aria-pressed={vibeActive}
             aria-label={vibeActive ? "Disable Vibe Mode" : "Enable Vibe Mode"}
-            title="Vibe Mode: center oscilloscope + warm fireflies"
+            title="Toggle Vibe Mode overlay"
             onClick={() => void handleToggleVibe()}
-            className="flex h-7 items-center gap-1 rounded border px-2 text-[11px] font-semibold transition-colors"
+            className="hw-pad flex h-7 items-center gap-1 px-1.5 text-[11px] font-semibold disabled:opacity-60"
             style={{
-              backgroundColor: vibeActive ? "var(--accent)" : "var(--bg)",
+              backgroundColor: vibeActive ? "var(--accent)" : "var(--raised)",
               borderColor: vibeActive ? "var(--accent)" : "var(--border)",
               color: vibeActive ? "var(--on-accent)" : "var(--text)",
             }}
@@ -247,24 +333,60 @@ export const App: React.FC = () => {
             <span>Vibe</span>
           </button>
 
-          {/* Session Recorder Button (red circle in box, turns active red with elapsed timer below) */}
+          {/* Auto-Updater button (shown only when a newer GitHub release is available) */}
+          {updateInfo && (
+            <button
+              type="button"
+              disabled={updating}
+              aria-label={`Update to v${updateInfo.latest_version}`}
+              title={`Install update v${updateInfo.latest_version}`}
+              onClick={() => void handleInstallUpdate()}
+              className="hw-pad flex h-7 items-center gap-1 px-1.5 text-[11px] font-semibold disabled:opacity-60"
+              style={{
+                backgroundColor: "var(--lcd)",
+                borderColor: "var(--accent)",
+                color: "var(--accent)",
+              }}
+            >
+              <DownloadIcon className="h-3.5 w-3.5" />
+              <span>Update</span>
+            </button>
+          )}
+
+          {/* Session Recorder */}
           <button
             type="button"
             disabled={isExporting}
             onClick={() => void handleToggleRecord()}
-            title={isRecordingSession ? "Stop & export session" : "Record Session"}
-            aria-label={isRecordingSession ? "Stop recording session" : "Record Session"}
-            className="flex min-w-[34px] flex-col items-center justify-center rounded border px-1.5 py-1 transition-colors"
+            title={
+              isCountingIn
+                ? "Counting in... Click to cancel"
+                : isRecordingSession
+                  ? "Stop & export session"
+                  : "Record Session"
+            }
+            aria-label={
+              isCountingIn
+                ? "Cancel recording count-in"
+                : isRecordingSession
+                  ? "Stop recording session"
+                  : "Record Session"
+            }
+            className="hw-pad flex h-7 min-w-[28px] flex-col items-center justify-center px-1"
             style={{
-              backgroundColor: isRecordingSession ? "#D9383E" : "var(--bg)",
-              borderColor: isRecordingSession ? "#F2635F" : "var(--border)",
-              color: isRecordingSession ? "#FFFFFF" : "var(--text)",
+              backgroundColor: isRecordingSession ? "#D9383E" : isCountingIn ? "var(--lcd)" : "var(--raised)",
+              borderColor: isRecordingSession ? "#F2635F" : isCountingIn ? "var(--accent)" : "var(--border)",
+              color: isRecordingSession ? "#FFFFFF" : isCountingIn ? "var(--accent)" : "var(--text)",
             }}
           >
-            {isRecordingSession ? (
+            {isCountingIn ? (
+              <span className="font-mono-readout text-xs font-bold leading-none">
+                {countInBeat !== null ? countInBeat : "..."}
+              </span>
+            ) : isRecordingSession ? (
               <>
-                <span className="inline-block h-2.5 w-2.5 rounded-[2px] bg-white" aria-hidden="true" />
-                <span className="font-mono-readout mt-0.5 text-[10px] leading-none text-white">
+                <span className="inline-block h-2 w-2 rounded-[1px] bg-white" aria-hidden="true" />
+                <span className="font-mono-readout mt-0.5 text-[9px] leading-none text-white">
                   {formatElapsed(recordingSecs)}
                 </span>
               </>
@@ -274,7 +396,7 @@ export const App: React.FC = () => {
               </span>
             ) : (
               <span
-                className="inline-block h-3 w-3 rounded-full"
+                className="inline-block h-2.5 w-2.5 rounded-full"
                 style={{ backgroundColor: "#E5484D" }}
                 aria-hidden="true"
               />
@@ -286,19 +408,20 @@ export const App: React.FC = () => {
               type="button"
               aria-pressed={config.pin_window}
               aria-label={config.pin_window ? "Unpin overlay window" : "Pin overlay window"}
-              title={config.pin_window ? "Pinned (stays open)" : "Pin window"}
+              title={config.pin_window ? "Pinned" : "Pin window"}
               onClick={() =>
                 void api
                   .updateAppearance(
                     config.theme,
                     !config.pin_window,
-                    config.webview_unload_secs
+                    config.webview_unload_secs,
+                    config.glass_window
                   )
                   .then(setConfig)
               }
-              className="flex h-7 w-7 items-center justify-center rounded border transition-colors"
+              className="hw-pad flex h-7 w-7 items-center justify-center"
               style={{
-                backgroundColor: config.pin_window ? "var(--accent)" : "var(--bg)",
+                backgroundColor: config.pin_window ? "var(--accent)" : "var(--raised)",
                 borderColor: config.pin_window ? "var(--accent)" : "var(--border)",
                 color: config.pin_window ? "var(--on-accent)" : "var(--muted)",
               }}
@@ -310,11 +433,11 @@ export const App: React.FC = () => {
           <button
             type="button"
             aria-label="Hide overlay"
-            title="Hide (Shift+Home or Esc)"
+            title="Minimize to tray (Shift+Home or Esc)"
             onClick={() => void api.requestClose()}
-            className="flex h-7 w-7 items-center justify-center rounded border transition-colors"
+            className="hw-pad flex h-7 w-7 items-center justify-center"
             style={{
-              backgroundColor: "var(--bg)",
+              backgroundColor: "var(--raised)",
               borderColor: "var(--border)",
               color: "var(--muted)",
             }}
@@ -324,12 +447,12 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      {/* Primary Tab Navigation */}
+      {/* Hardware Underline Tab Selector */}
       <nav
         aria-label="Primary controls"
         role="tablist"
-        className="grid shrink-0 grid-cols-4 border-b px-2 py-1.5"
-        style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)" }}
+        className="grid shrink-0 grid-cols-4 border-b"
+        style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
       >
         {(
           [
@@ -347,10 +470,11 @@ export const App: React.FC = () => {
               role="tab"
               aria-selected={active}
               onClick={() => setTab(id)}
-              className="rounded-md py-1 text-xs font-semibold transition-colors"
+              className="border-b-2 py-2 text-xs font-semibold transition-colors"
               style={{
-                backgroundColor: active ? "var(--surface)" : "transparent",
-                color: active ? "var(--accent)" : "var(--muted)",
+                borderBottomColor: active ? "var(--accent)" : "transparent",
+                backgroundColor: active ? "var(--bg)" : "transparent",
+                color: active ? "var(--text)" : "var(--muted)",
               }}
             >
               {label}
@@ -458,6 +582,18 @@ export const App: React.FC = () => {
           </>
         )}
       </main>
+
+      {showUpdateModal && updateInfo && (
+        <UpdateModal
+          update={updateInfo}
+          updating={updating}
+          error={updateError}
+          onUpdateNow={() => void handleInstallUpdate()}
+          onClose={() => {
+            if (!updating) setShowUpdateModal(false);
+          }}
+        />
+      )}
     </div>
   );
 };

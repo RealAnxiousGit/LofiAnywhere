@@ -31,6 +31,10 @@ export interface AudioOutputConfig {
   stereo_width: number;
   output_trim_db: number;
   auto_fallback: boolean;
+  comm_attenuation_enabled: boolean;
+  comm_attenuation_strength: number;
+  comm_apps: string[];
+  pause_on_other_media: boolean;
 }
 
 export interface KeybindsConfig {
@@ -51,12 +55,23 @@ export interface SessionsConfig {
 
 export interface VibeModeConfig {
   hw_accel: boolean;
-  layer: "top" | "desktop" | string;
+  layer: "top" | "desktop" | "screensaver" | string;
   opacity: number;
+  time_base_ms: number;
+  bloom_intensity: number;
+  max_fps: number;
+  vsync: boolean;
+  scope_color: string | null;
+  particle_color_1: string;
+  particle_color_2: string;
+  particle_speed: number;
+  particle_direction: number | null;
+  reactive: boolean;
 }
 
 export interface AppConfig {
   theme: VibeThemeId;
+  glass_window: boolean;
   pin_window: boolean;
   webview_unload_secs: number;
   loop_track: boolean;
@@ -95,6 +110,11 @@ export interface PlaybackSnapshot {
   bar_index: number;
   total_bars: number;
   phase: string;
+  kit_label: string;
+  keys_label: string;
+  lead_label: string;
+  comm_attenuated: boolean;
+  paused_by_media: boolean;
   vibe_seed: string;
   rewind_depth: number;
 }
@@ -131,17 +151,32 @@ export interface InitialStatePayload {
   devices: AudioDeviceList;
   vibe_active: boolean;
   recording: boolean;
+  count_in_waiting: boolean;
+  count_in_beat: number | null;
   recording_secs: number;
 }
 
 export interface RecordingStatusPayload {
   recording: boolean;
+  count_in_waiting: boolean;
+  count_in_beat: number | null;
   elapsed_secs: number;
 }
 
 export interface PreparedExportPayload {
   suggested_path: string;
   ask_where_to_save: boolean;
+}
+
+export interface UpdateInfo {
+  current_version: string;
+  latest_version: string;
+  release_name: string;
+  changelog: string;
+  release_url: string;
+  asset_name: string;
+  download_url: string;
+  install_kind: "installer" | "portable_exe" | "portable_zip";
 }
 
 export interface ThemeMeta {

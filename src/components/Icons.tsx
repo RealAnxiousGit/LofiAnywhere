@@ -83,3 +83,11 @@ export const CheckIcon: React.FC<IconProps> = ({ className = "w-3.5 h-3.5" }) =>
     <path d="M5 12.5L9.5 17L19 7.5" />
   </svg>
 );
+
+export const DownloadIcon: React.FC<IconProps> = ({ className = "w-3.5 h-3.5" }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.95" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <path d="M12 4V15" />
+    <path d="M7.5 10.5L12 15L16.5 10.5" />
+    <path d="M5 17.5V19A1 1 0 0 0 6 20H18A1 1 0 0 0 19 19V17.5" />
+  </svg>
+);

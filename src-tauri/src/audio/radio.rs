@@ -44,7 +44,7 @@ pub fn phase_for_bar(bar: u32, total_bars: u32, loop_track: bool, bridge_bars_le
     }
 }
 
-/// Builds a fresh procedural TrackSpec with ~75% 4/4, ~15% 3/4 jazz waltz, and ~10% 6/8 sway.
+/// Builds a procedural TrackSpec rotating drum kits, keys/lead timbres, progressions, and odd/triple meters.
 pub fn build_track_spec(
     track_number: u32,
     seed: u64,
@@ -85,18 +85,64 @@ pub fn build_track_spec(
         TimeSignature::FourFour
     } else {
         let roll: f32 = rng.gen();
-        if roll < 0.75 {
+        if roll < 0.68 {
             TimeSignature::FourFour
-        } else if roll < 0.90 {
+        } else if roll < 0.81 {
             TimeSignature::ThreeFour
-        } else {
+        } else if roll < 0.90 {
             TimeSignature::SixEight
+        } else if roll < 0.96 {
+            TimeSignature::FiveFour
+        } else {
+            TimeSignature::SevenEight
         }
+    };
+
+    // Select drum kit and melodic timbres coherently with track mood and seed
+    let kit_style = if track_number <= 1 {
+        "acoustic".to_string()
+    } else {
+        let r: f32 = rng.gen();
+        match cfg.mood.as_str() {
+            "late_night" => {
+                if r < 0.50 { "brushed" } else if r < 0.80 { "acoustic" } else { "boombap" }
+            }
+            "melancholic" => {
+                if r < 0.45 { "boombap" } else if r < 0.80 { "acoustic" } else { "brushed" }
+            }
+            _ => {
+                if r < 0.40 { "acoustic" } else if r < 0.72 { "brushed" } else { "boombap" }
+            }
+        }
+        .to_string()
+    };
+
+    let keys_timbre = if track_number <= 1 {
+        "rhodes".to_string()
+    } else {
+        match rng.gen_range(0..3) {
+            0 => "rhodes",
+            1 => "wurlitzer",
+            _ => "felt_piano",
+        }
+        .to_string()
+    };
+
+    let lead_timbre = if track_number <= 1 {
+        "guitar".to_string()
+    } else {
+        match rng.gen_range(0..3) {
+            0 => "guitar",
+            1 => "tape_pad",
+            _ => "flute",
+        }
+        .to_string()
     };
 
     let chords = voice_lead_progression(&key_root, &mode, &romans);
     let drum_pattern_id = rng.gen_range(0..8);
     let guitar_pattern_id = rng.gen_range(0..6);
+    let perc_pattern_id = rng.gen_range(0..6);
     let total_bars = if rng.gen_bool(0.5) { 24 } else { 32 };
 
     TrackSpec {
@@ -111,6 +157,10 @@ pub fn build_track_spec(
         time_signature,
         drum_pattern_id,
         guitar_pattern_id,
+        perc_pattern_id,
+        kit_style,
+        keys_timbre,
+        lead_timbre,
         total_bars,
     }
 }

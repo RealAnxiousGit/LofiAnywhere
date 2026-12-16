@@ -5,6 +5,7 @@ dist/
 # Rust & Tauri Build Artifacts
 src-tauri/target/
 dist-release/
+dist-test/
 
 # Graphify Scratch Sidecars
 graphify-out/.graphify_*

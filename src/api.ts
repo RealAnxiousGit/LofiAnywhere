@@ -12,6 +12,7 @@ import type {
   PreparedExportPayload,
   RecordingStatusPayload,
   SessionsConfig,
+  UpdateInfo,
   VibeModeConfig,
   VibeThemeId,
 } from "./types";
@@ -29,6 +30,7 @@ const EQ_PRESETS: Record<string, [number, number, number, number, number]> = {
 let previewState: InitialStatePayload = {
   config: {
     theme: "amber",
+    glass_window: false,
     pin_window: false,
     webview_unload_secs: 15,
     loop_track: false,
@@ -38,13 +40,13 @@ let previewState: InitialStatePayload = {
     master_volume: 0.78,
     duck_level: 0.2,
     stems: {
-      piano: { enabled: true, volume: 0.78 },
-      bass: { enabled: true, volume: 0.76 },
-      guitar: { enabled: true, volume: 0.56 },
-      drums: { enabled: true, volume: 0.74 },
-      vinyl: { enabled: true, volume: 0.34 },
-      rain: { enabled: true, volume: 0.24 },
-      typing: { enabled: false, volume: 0.52 },
+      piano: { enabled: true, volume: 0.75 },
+      bass: { enabled: true, volume: 0.75 },
+      guitar: { enabled: true, volume: 0.75 },
+      drums: { enabled: true, volume: 0.75 },
+      vinyl: { enabled: true, volume: 0.45 },
+      rain: { enabled: true, volume: 0.42 },
+      typing: { enabled: false, volume: 0.70 },
     },
     eq_preset: "flat",
     eq_bands: [0, 0, 0, 0, 0],
@@ -67,6 +69,10 @@ let previewState: InitialStatePayload = {
       stereo_width: 1,
       output_trim_db: 0,
       auto_fallback: true,
+      comm_attenuation_enabled: true,
+      comm_attenuation_strength: 0.7,
+      comm_apps: [],
+      pause_on_other_media: true,
     },
     keybinds: {
       toggle_overlay: "Shift+Home",
@@ -86,6 +92,16 @@ let previewState: InitialStatePayload = {
       hw_accel: true,
       layer: "top",
       opacity: 0.65,
+      time_base_ms: 60,
+      bloom_intensity: 0.65,
+      max_fps: 60,
+      vsync: false,
+      scope_color: null,
+      particle_color_1: "#FF943E",
+      particle_color_2: "#5B9BFF",
+      particle_speed: 1.0,
+      particle_direction: null,
+      reactive: false,
     },
   },
   playback: {
@@ -104,6 +120,11 @@ let previewState: InitialStatePayload = {
     bar_index: 5,
     total_bars: 24,
     phase: "Groove",
+    kit_label: "Acoustic Kit",
+    keys_label: "Rhodes EP",
+    lead_label: "Jazz Guitar",
+    comm_attenuated: false,
+    paused_by_media: false,
     vibe_seed: "KEY:Dm|MOOD:jazzy|PROG:ii9-V13-Imaj9-vi9|BPM:76|SWING:58|EQ:flat|SEED:849201",
     rewind_depth: 3,
   },
@@ -141,6 +162,8 @@ let previewState: InitialStatePayload = {
   },
   vibe_active: false,
   recording: false,
+  count_in_waiting: false,
+  count_in_beat: null,
   recording_secs: 0,
 };
 
@@ -264,6 +287,19 @@ export const api = {
     return invoke<AppConfig>("set_stem", { stem, enabled, volume });
   },
 
+  async setStemsEnabled(enabledMap: Record<string, boolean>): Promise<AppConfig> {
+    if (!isTauri()) {
+      for (const [k, val] of Object.entries(enabledMap)) {
+        const key = k as keyof AppConfig["stems"];
+        if (previewState.config.stems[key]) {
+          previewState.config.stems[key].enabled = val;
+        }
+      }
+      return structuredClone(previewState.config);
+    }
+    return invoke<AppConfig>("set_stems_enabled", { enabledMap });
+  },
+
   async setEqPreset(preset: string): Promise<AppConfig> {
     if (!isTauri()) {
       previewState.config.eq_preset = preset;
@@ -365,18 +401,21 @@ export const api = {
   async updateAppearance(
     theme: VibeThemeId,
     pinWindow: boolean,
-    webviewUnloadSecs: number
+    webviewUnloadSecs: number,
+    glassWindow: boolean
   ): Promise<AppConfig> {
     if (!isTauri()) {
       previewState.config.theme = theme;
       previewState.config.pin_window = pinWindow;
       previewState.config.webview_unload_secs = webviewUnloadSecs;
+      previewState.config.glass_window = glassWindow;
       return structuredClone(previewState.config);
     }
     return invoke<AppConfig>("update_appearance", {
       theme,
       pinWindow,
       webviewUnloadSecs,
+      glassWindow,
     });
   },
 
@@ -386,6 +425,14 @@ export const api = {
       return enable;
     }
     return invoke<boolean>("toggle_vibe", { enable });
+  },
+
+  async exitScreensaver(): Promise<void> {
+    if (!isTauri()) {
+      previewState.config.vibe.layer = "top";
+      return;
+    }
+    return invoke("exit_screensaver");
   },
 
   async updateVibeSettings(vibeCfg: VibeModeConfig): Promise<AppConfig> {
@@ -423,14 +470,28 @@ export const api = {
     if (!isTauri()) {
       previewState.recording = true;
       previewState.recording_secs = 0;
-      return { recording: true, elapsed_secs: 0 };
+      return { recording: true, count_in_waiting: false, count_in_beat: null, elapsed_secs: 0 };
     }
     return invoke<RecordingStatusPayload>("start_session_recording");
   },
 
+  async cancelRecordingCountIn(): Promise<RecordingStatusPayload> {
+    if (!isTauri()) {
+      previewState.recording = false;
+      previewState.recording_secs = 0;
+      return { recording: false, count_in_waiting: false, count_in_beat: null, elapsed_secs: 0 };
+    }
+    return invoke<RecordingStatusPayload>("cancel_recording_count_in");
+  },
+
   async getRecordingStatus(): Promise<RecordingStatusPayload> {
     if (!isTauri()) {
-      return { recording: previewState.recording, elapsed_secs: previewState.recording_secs };
+      return {
+        recording: previewState.recording,
+        count_in_waiting: false,
+        count_in_beat: null,
+        elapsed_secs: previewState.recording_secs,
+      };
     }
     return invoke<RecordingStatusPayload>("get_recording_status");
   },
@@ -489,6 +550,43 @@ export const api = {
   async hideOverlayAfterAnimation(): Promise<void> {
     if (!isTauri()) return;
     return invoke("hide_overlay_after_animation");
+  },
+
+  async quitApp(): Promise<void> {
+    if (!isTauri()) return;
+    return invoke("quit_app");
+  },
+
+  async getUpdateStatus(): Promise<UpdateInfo | null> {
+    if (!isTauri()) {
+      if (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("mockUpdate") === "1") {
+        return {
+          current_version: "1.2.0",
+          latest_version: "1.3.0",
+          release_name: "LofiAnywhere v1.3.0",
+          changelog: [
+            "## What's New",
+            "- Smooth **Catmull-Rom oscilloscope** curves with feathered beam glow",
+            "- Crystal-clear **Glass Window** pane mode under `Settings > Interface`",
+            "- Added **Automatic Updater** with in-app changelog and one-click restart",
+            "### Audio & Stability",
+            "- Rebalanced default stem levels for headphones and desktop speakers",
+            "- Fixed Screensaver hotkey capture and custom color rendering",
+          ].join("\n"),
+          release_url: "https://github.com/RealAnxiousGit/LofiAnywhere/releases/tag/v1.3.0",
+          asset_name: "LofiAnywhere.exe",
+          download_url: "https://github.com/RealAnxiousGit/LofiAnywhere/releases/download/v1.3.0/LofiAnywhere.exe",
+          install_kind: "portable_exe",
+        };
+      }
+      return null;
+    }
+    return invoke<UpdateInfo | null>("get_update_status");
+  },
+
+  async installUpdate(): Promise<void> {
+    if (!isTauri()) return;
+    return invoke("install_update");
   },
 
   async listenEvent<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {

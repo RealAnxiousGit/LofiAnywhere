@@ -34,13 +34,13 @@ pub struct StemsConfig {
 impl Default for StemsConfig {
     fn default() -> Self {
         Self {
-            piano: StemConfig { enabled: true, volume: 0.78 },
-            bass: StemConfig { enabled: true, volume: 0.76 },
-            guitar: StemConfig { enabled: true, volume: 0.56 },
-            drums: StemConfig { enabled: true, volume: 0.74 },
-            vinyl: StemConfig { enabled: true, volume: 0.34 },
-            rain: StemConfig { enabled: true, volume: 0.24 },
-            typing: StemConfig { enabled: false, volume: 0.52 },
+            piano: StemConfig { enabled: true, volume: 0.75 },
+            bass: StemConfig { enabled: true, volume: 0.75 },
+            guitar: StemConfig { enabled: true, volume: 0.75 },
+            drums: StemConfig { enabled: true, volume: 0.75 },
+            vinyl: StemConfig { enabled: true, volume: 0.45 },
+            rain: StemConfig { enabled: true, volume: 0.42 },
+            typing: StemConfig { enabled: false, volume: 0.70 },
         }
     }
 }
@@ -80,6 +80,10 @@ pub struct AudioOutputConfig {
     pub stereo_width: f32,
     pub output_trim_db: f32,
     pub auto_fallback: bool,
+    pub comm_attenuation_enabled: bool,
+    pub comm_attenuation_strength: f32,
+    pub comm_apps: Vec<String>,
+    pub pause_on_other_media: bool,
 }
 
 impl Default for AudioOutputConfig {
@@ -94,6 +98,10 @@ impl Default for AudioOutputConfig {
             stereo_width: 1.0,
             output_trim_db: 0.0,
             auto_fallback: true,
+            comm_attenuation_enabled: true,
+            comm_attenuation_strength: 0.70,
+            comm_apps: Vec::new(),
+            pause_on_other_media: true,
         }
     }
 }
@@ -158,12 +166,55 @@ impl Default for SessionsConfig {
     }
 }
 
+fn default_particle_color_1() -> String {
+    "#FF943E".to_string()
+}
+
+fn default_particle_color_2() -> String {
+    "#5B9BFF".to_string()
+}
+
+fn default_particle_speed() -> f32 {
+    1.0
+}
+
+fn default_bloom_intensity() -> f32 {
+    0.65
+}
+
+fn default_max_fps() -> u32 {
+    60
+}
+
+fn default_time_base_ms() -> f32 {
+    60.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct VibeModeConfig {
     pub hw_accel: bool,
     pub layer: String,
     pub opacity: f32,
+    #[serde(default = "default_time_base_ms")]
+    pub time_base_ms: f32,
+    #[serde(default = "default_bloom_intensity")]
+    pub bloom_intensity: f32,
+    #[serde(default = "default_max_fps")]
+    pub max_fps: u32,
+    #[serde(default)]
+    pub vsync: bool,
+    pub scope_color: Option<String>,
+    #[serde(default = "default_particle_color_1")]
+    pub particle_color_1: String,
+    #[serde(default = "default_particle_color_2")]
+    pub particle_color_2: String,
+    #[serde(default = "default_particle_speed")]
+    pub particle_speed: f32,
+    #[serde(default)]
+    pub particle_direction: Option<f32>,
+    #[serde(default)]
+    pub reactive: bool,
 }
 
 impl Default for VibeModeConfig {
@@ -172,6 +223,16 @@ impl Default for VibeModeConfig {
             hw_accel: true,
             layer: "top".to_string(),
             opacity: 0.65,
+            time_base_ms: default_time_base_ms(),
+            bloom_intensity: default_bloom_intensity(),
+            max_fps: default_max_fps(),
+            vsync: false,
+            scope_color: None,
+            particle_color_1: default_particle_color_1(),
+            particle_color_2: default_particle_color_2(),
+            particle_speed: default_particle_speed(),
+            particle_direction: None,
+            reactive: false,
         }
     }
 }
@@ -180,6 +241,7 @@ impl Default for VibeModeConfig {
 #[serde(default)]
 pub struct AppConfig {
     pub theme: String,
+    pub glass_window: bool,
     pub pin_window: bool,
     pub webview_unload_secs: u64,
     #[serde(alias = "lock_vibe")]
@@ -207,6 +269,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             theme: "amber".to_string(),
+            glass_window: false,
             pin_window: false,
             webview_unload_secs: 15,
             loop_track: false,
@@ -236,12 +299,16 @@ pub fn config_file_path() -> PathBuf {
     base.join("LofiAnywhere").join("settings.json")
 }
 
-pub fn load_config() -> AppConfig {
-    let path = config_file_path();
-    let Ok(raw) = fs::read_to_string(&path) else {
+pub fn load_config_from_path(path: &Path) -> AppConfig {
+    let Ok(raw) = fs::read_to_string(path) else {
         return AppConfig::default();
     };
-    serde_json::from_str::<AppConfig>(&raw).unwrap_or_default()
+    let clean = raw.trim_start_matches('\u{FEFF}');
+    serde_json::from_str::<AppConfig>(clean).unwrap_or_default()
+}
+
+pub fn load_config() -> AppConfig {
+    load_config_from_path(&config_file_path())
 }
 
 pub fn save_config_to_path(cfg: &AppConfig, path: &Path) -> Result<(), String> {
@@ -293,6 +360,37 @@ mod tests {
         assert!(!cfg.sessions.ask_where_to_save);
         assert_eq!(cfg.sessions.default_format, "flac");
         assert!(cfg.vibe.hw_accel);
+        assert!(cfg.audio_output.comm_attenuation_enabled);
+        assert!((cfg.audio_output.comm_attenuation_strength - 0.70).abs() < 1e-4);
+        assert!(cfg.audio_output.pause_on_other_media);
+        assert_eq!(cfg.vibe.particle_color_1, "#FF943E");
+        assert_eq!(cfg.vibe.particle_color_2, "#5B9BFF");
+        assert!((cfg.vibe.particle_speed - 1.0).abs() < 1e-4);
+        assert!(!cfg.vibe.reactive);
+        assert!((cfg.vibe.bloom_intensity - 0.65).abs() < 1e-4);
+        assert!((cfg.vibe.time_base_ms - 60.0).abs() < 1e-4);
+        assert!(cfg.vibe.particle_direction.is_none());
+        assert_eq!(cfg.vibe.max_fps, 60);
+        assert!(!cfg.vibe.vsync);
+        assert!(!cfg.glass_window);
+        assert!((cfg.stems.piano.volume - 0.75).abs() < 1e-4);
+        assert!((cfg.stems.bass.volume - 0.75).abs() < 1e-4);
+        assert!((cfg.stems.guitar.volume - 0.75).abs() < 1e-4);
+        assert!((cfg.stems.drums.volume - 0.75).abs() < 1e-4);
+        assert!((cfg.stems.vinyl.volume - 0.45).abs() < 1e-4);
+        assert!((cfg.stems.rain.volume - 0.42).abs() < 1e-4);
+    }
+
+    #[test]
+    fn vibe_config_backfills_new_fields_from_legacy_json() {
+        let raw = r#"{"vibe":{"hw_accel":true,"layer":"top","opacity":0.8}}"#;
+        let cfg: AppConfig = serde_json::from_str(raw).unwrap();
+        assert!((cfg.vibe.bloom_intensity - 0.65).abs() < 1e-4);
+        assert!((cfg.vibe.time_base_ms - 60.0).abs() < 1e-4);
+        assert!(cfg.vibe.particle_direction.is_none());
+        assert_eq!(cfg.vibe.max_fps, 60);
+        assert!(!cfg.vibe.vsync);
+        assert!(!cfg.glass_window);
     }
 
     #[test]
@@ -336,5 +434,21 @@ mod tests {
         let parsed: AppConfig = serde_json::from_str(&raw).expect("Saved config must be valid JSON");
         assert!(parsed.bpm >= 70.0 && parsed.bpm <= 85.0);
         let _ = fs::remove_file(&test_path);
+    }
+
+    #[test]
+    fn load_config_handles_utf8_bom() {
+        let test_path = std::env::temp_dir().join("lofianywhere_bom_cfg_test.json");
+        let _ = fs::remove_file(&test_path);
+        let mut cfg = AppConfig::default();
+        cfg.theme = "cobalt".to_string();
+        cfg.bpm = 83.0;
+        let json = serde_json::to_string_pretty(&cfg).unwrap();
+        let with_bom = format!("\u{FEFF}{json}");
+        fs::write(&test_path, with_bom).unwrap();
+        let loaded = load_config_from_path(&test_path);
+        let _ = fs::remove_file(&test_path);
+        assert_eq!(loaded.theme, "cobalt");
+        assert!((loaded.bpm - 83.0).abs() < 1e-4);
     }
 }

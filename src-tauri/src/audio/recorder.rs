@@ -1,14 +1,15 @@
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, TimeZone};
 use crossbeam_channel::{bounded, Sender};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 pub struct ActiveRecording {
     pub started_at: DateTime<Local>,
+    pub armed_started_ms: Arc<AtomicI64>,
     pub sample_rate: u32,
     pub pcm_path: PathBuf,
     tx: Option<Sender<[f32; 2]>>,
@@ -17,8 +18,14 @@ pub struct ActiveRecording {
 }
 
 impl ActiveRecording {
-    pub fn start(sample_rate: u32) -> Result<(Self, Sender<[f32; 2]>), String> {
+    pub fn start(sample_rate: u32, start_immediately: bool) -> Result<(Self, Sender<[f32; 2]>, Arc<AtomicI64>), String> {
         let started_at = Local::now();
+        let initial_ms = if start_immediately {
+            started_at.timestamp_millis()
+        } else {
+            0
+        };
+        let armed_started_ms = Arc::new(AtomicI64::new(initial_ms));
         let stamp = started_at.format("%Y%m%d_%H%M%S_%3f").to_string();
         let pcm_path = std::env::temp_dir().join(format!("lofianywhere_session_{stamp}.pcm"));
         let file = File::create(&pcm_path).map_err(|e| format!("Failed to create recording buffer: {e}"))?;
@@ -35,9 +42,11 @@ impl ActiveRecording {
         });
 
         let tap_tx = tx.clone();
+        let ms_clone = Arc::clone(&armed_started_ms);
         Ok((
             Self {
                 started_at,
+                armed_started_ms,
                 sample_rate,
                 pcm_path,
                 tx: Some(tx),
@@ -45,23 +54,39 @@ impl ActiveRecording {
                 is_active,
             },
             tap_tx,
+            ms_clone,
         ))
     }
 
+    pub fn effective_started_at(&self) -> DateTime<Local> {
+        let ms = self.armed_started_ms.load(Ordering::Acquire);
+        if ms > 0 {
+            Local
+                .timestamp_millis_opt(ms)
+                .single()
+                .unwrap_or(self.started_at)
+        } else {
+            self.started_at
+        }
+    }
+
     pub fn elapsed_secs(&self) -> u64 {
-        Local::now()
-            .signed_duration_since(self.started_at)
-            .num_seconds()
-            .max(0) as u64
+        let ms = self.armed_started_ms.load(Ordering::Acquire);
+        if ms <= 0 {
+            return 0;
+        }
+        let now_ms = Local::now().timestamp_millis();
+        ((now_ms - ms).max(0) / 1000) as u64
     }
 
     pub fn stop(mut self) -> (DateTime<Local>, u32, PathBuf) {
+        let effective = self.effective_started_at();
         self.is_active.store(false, Ordering::Release);
         self.tx.take();
         if let Some(h) = self.writer_handle.take() {
             let _ = h.join();
         }
-        (self.started_at, self.sample_rate, self.pcm_path)
+        (effective, self.sample_rate, self.pcm_path)
     }
 }
 
@@ -264,7 +289,7 @@ fn encode_m4a(path: &Path, sample_rate: u32, left: &[f32], right: &[f32]) -> Res
             let writer = MFCreateSinkWriterFromURL(&url, None, &attrs)
                 .map_err(|e| format!("MFCreateSinkWriterFromURL failed: {e}"))?;
 
-            // Output AAC stream (44.1kHz or 48kHz — AAC encoder in MF requires 44100 or 48000 Hz)
+            // Output AAC stream (44.1kHz or 48kHz - AAC encoder in MF requires 44100 or 48000 Hz)
             let target_sr = if sample_rate == 44100 { 44100 } else { 48000 };
             let out_type = MFCreateMediaType().map_err(|e| format!("MFCreateMediaType out failed: {e}"))?;
             out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).map_err(|e| e.to_string())?;

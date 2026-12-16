@@ -1,7 +1,6 @@
 use crate::audio::AudioHost;
-use crate::config::save_config;
 use crate::vibe::toggle_vibe_mode;
-use crate::window::{toggle_overlay, AppControlState};
+use crate::window::{quit_application, toggle_overlay_async, AppControlState};
 use std::sync::atomic::Ordering;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -74,20 +73,21 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
                     let _ = app.emit("playback:changed", ());
                 }
                 "vibe_mode" => {
-                    let active = app.state::<AppControlState>().vibe_active.load(Ordering::Acquire);
-                    let _ = toggle_vibe_mode(app, !active);
-                    let _ = app.emit("playback:changed", ());
+                    let app_clone = app.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let active = app_clone
+                            .state::<AppControlState>()
+                            .vibe_active
+                            .load(Ordering::Acquire);
+                        let _ = toggle_vibe_mode(&app_clone, !active);
+                        let _ = app_clone.emit("playback:changed", ());
+                    });
                 }
                 "open" => {
-                    toggle_overlay(app, false);
+                    toggle_overlay_async(app.clone(), false);
                 }
                 "quit" => {
-                    let cfg = audio.config.lock().clone();
-                    let _ = save_config(&cfg);
-                    app.state::<AppControlState>()
-                        .should_quit
-                        .store(true, Ordering::Release);
-                    app.exit(0);
+                    quit_application(app);
                 }
                 _ => {}
             }
@@ -99,7 +99,7 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
                 ..
             } = event
             {
-                toggle_overlay(tray.app_handle(), false);
+                toggle_overlay_async(tray.app_handle().clone(), false);
             }
         })
         .build(app)

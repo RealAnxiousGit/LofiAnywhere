@@ -9,6 +9,8 @@ pub enum TimeSignature {
     FourFour,
     ThreeFour,
     SixEight,
+    FiveFour,
+    SevenEight,
 }
 
 impl Default for TimeSignature {
@@ -22,6 +24,25 @@ impl TimeSignature {
         match self {
             TimeSignature::FourFour => 16,
             TimeSignature::ThreeFour | TimeSignature::SixEight => 12,
+            TimeSignature::FiveFour => 20,
+            TimeSignature::SevenEight => 14,
+        }
+    }
+
+    pub fn beats_per_bar(self) -> u32 {
+        match self {
+            TimeSignature::FourFour => 4,
+            TimeSignature::ThreeFour => 3,
+            TimeSignature::SixEight => 6,
+            TimeSignature::FiveFour => 5,
+            TimeSignature::SevenEight => 7,
+        }
+    }
+
+    pub fn steps_per_beat(self) -> u32 {
+        match self {
+            TimeSignature::FourFour | TimeSignature::ThreeFour | TimeSignature::FiveFour => 4,
+            TimeSignature::SixEight | TimeSignature::SevenEight => 2,
         }
     }
 
@@ -30,8 +51,22 @@ impl TimeSignature {
             TimeSignature::FourFour => "4/4",
             TimeSignature::ThreeFour => "3/4",
             TimeSignature::SixEight => "6/8",
+            TimeSignature::FiveFour => "5/4",
+            TimeSignature::SevenEight => "7/8",
         }
     }
+}
+
+fn default_kit_style() -> String {
+    "acoustic".to_string()
+}
+
+fn default_keys_timbre() -> String {
+    "rhodes".to_string()
+}
+
+fn default_lead_timbre() -> String {
+    "guitar".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -47,6 +82,14 @@ pub struct TrackSpec {
     pub time_signature: TimeSignature,
     pub drum_pattern_id: usize,
     pub guitar_pattern_id: usize,
+    #[serde(default)]
+    pub perc_pattern_id: usize,
+    #[serde(default = "default_kit_style")]
+    pub kit_style: String,
+    #[serde(default = "default_keys_timbre")]
+    pub keys_timbre: String,
+    #[serde(default = "default_lead_timbre")]
+    pub lead_timbre: String,
     pub total_bars: u32,
 }
 
@@ -120,6 +163,10 @@ mod tests {
                     time_signature: TimeSignature::FourFour,
                     drum_pattern_id: 0,
                     guitar_pattern_id: 1,
+                    perc_pattern_id: 0,
+                    kit_style: "acoustic".into(),
+                    keys_timbre: "rhodes".into(),
+                    lead_timbre: "guitar".into(),
                     total_bars: 24,
                 },
                 bar_index: bar,
@@ -132,9 +179,16 @@ mod tests {
     }
 
     #[test]
-    fn time_signatures_map_steps_correctly() {
+    fn time_signatures_map_steps_and_beats_correctly() {
         assert_eq!(TimeSignature::FourFour.steps_per_bar(), 16);
+        assert_eq!(TimeSignature::FourFour.beats_per_bar(), 4);
         assert_eq!(TimeSignature::ThreeFour.steps_per_bar(), 12);
+        assert_eq!(TimeSignature::ThreeFour.beats_per_bar(), 3);
         assert_eq!(TimeSignature::SixEight.steps_per_bar(), 12);
+        assert_eq!(TimeSignature::SixEight.beats_per_bar(), 6);
+        assert_eq!(TimeSignature::FiveFour.steps_per_bar(), 20);
+        assert_eq!(TimeSignature::FiveFour.beats_per_bar(), 5);
+        assert_eq!(TimeSignature::SevenEight.steps_per_bar(), 14);
+        assert_eq!(TimeSignature::SevenEight.beats_per_bar(), 7);
     }
 }

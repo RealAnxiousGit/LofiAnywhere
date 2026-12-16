@@ -8,7 +8,19 @@ interface VibeFramePayload {
   hw_accel: boolean;
   layer: string;
   opacity: number;
+  time_base_ms: number;
+  bloom_intensity: number;
+  max_fps: number;
+  vsync: boolean;
   is_playing: boolean;
+  scope_color: string | null;
+  particle_color_1: string;
+  particle_color_2: string;
+  particle_speed: number;
+  particle_direction: number | null;
+  reactive: boolean;
+  audio_energy: number;
+  kick_energy: number;
 }
 
 const THEME_RGB: Record<string, [number, number, number]> = {
@@ -19,6 +31,14 @@ const THEME_RGB: Record<string, [number, number, number]> = {
   violet: [180, 130, 255],
 };
 
+function parseHexRgb(hex: string | null | undefined, fallback: [number, number, number]): [number, number, number] {
+  if (!hex) return fallback;
+  const clean = hex.trim().replace(/^#/, "");
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return fallback;
+  const n = parseInt(clean, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
 interface Particle {
   x: number;
   y: number;
@@ -26,80 +46,143 @@ interface Particle {
   vy: number;
   size: number;
   phase: number;
-  kind: "firefly" | "ember";
+  group: 1 | 2;
+  driftUp: boolean;
   life: number;
 }
 
 function makeParticles(): Particle[] {
   const out: Particle[] = [];
-  for (let i = 0; i < 24; i++) {
+  // 84 particles spread across the entire screen area in two color groups
+  for (let i = 0; i < 42; i++) {
     out.push({
       x: Math.random(),
       y: Math.random(),
-      vx: (Math.random() - 0.5) * 0.014,
-      vy: (Math.random() - 0.5) * 0.010,
-      size: 2.2 + Math.random() * 2.8,
+      vx: (Math.random() - 0.5) * 0.022,
+      vy: (Math.random() - 0.5) * 0.018 - 0.008,
+      size: 1.8 + Math.random() * 2.6,
       phase: Math.random() * Math.PI * 2,
-      kind: "firefly",
+      group: 1,
+      driftUp: i % 2 === 0,
       life: Math.random(),
     });
   }
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 42; i++) {
     out.push({
       x: Math.random(),
-      y: 0.65 + Math.random() * 0.35,
-      vx: (Math.random() - 0.5) * 0.018,
-      vy: -(0.024 + Math.random() * 0.032),
-      size: 1.2 + Math.random() * 1.9,
+      y: Math.random(),
+      vx: (Math.random() - 0.5) * 0.020,
+      vy: (Math.random() - 0.5) * 0.016,
+      size: 1.9 + Math.random() * 2.7,
       phase: Math.random() * Math.PI * 2,
-      kind: "ember",
+      group: 2,
+      driftUp: false,
       life: Math.random(),
     });
   }
   return out;
 }
 
+const RAW_POINTS = 128;
+const CURVE_SUBDIV = 4;
+const CURVE_POINTS = (RAW_POINTS - 1) * CURVE_SUBDIV + 1;
+const FLOATS_PER_VERTEX = 7;
+const VERTEX_STRIDE_BYTES = FLOATS_PER_VERTEX * 4;
+
+function smoothAndSubdivideWave(
+  rawSmooth: Float32Array,
+  tempBuf: Float32Array,
+  filteredBuf: Float32Array,
+  outX: Float32Array,
+  outY: Float32Array
+): void {
+  // Pass 1: 3-tap binomial spatial filter on clamped endpoints
+  for (let i = 0; i < RAW_POINTS; i++) {
+    const prev = rawSmooth[i > 0 ? i - 1 : 0];
+    const curr = rawSmooth[i];
+    const next = rawSmooth[i + 1 < RAW_POINTS ? i + 1 : RAW_POINTS - 1];
+    tempBuf[i] = prev * 0.22 + curr * 0.56 + next * 0.22;
+  }
+  // Pass 2 + soft-knee peak compression so sharp transients round naturally
+  for (let i = 0; i < RAW_POINTS; i++) {
+    const prev = tempBuf[i > 0 ? i - 1 : 0];
+    const curr = tempBuf[i];
+    const next = tempBuf[i + 1 < RAW_POINTS ? i + 1 : RAW_POINTS - 1];
+    const s = prev * 0.22 + curr * 0.56 + next * 0.22;
+    filteredBuf[i] = Math.tanh(s * 1.18) / 1.18;
+  }
+
+  // Subdivide via Catmull-Rom cubic spline for smooth continuous curves
+  let outIdx = 0;
+  const maxSeg = RAW_POINTS - 1;
+  for (let i = 0; i < maxSeg; i++) {
+    const p0 = filteredBuf[i > 0 ? i - 1 : 0];
+    const p1 = filteredBuf[i];
+    const p2 = filteredBuf[i + 1];
+    const p3 = filteredBuf[i + 2 < RAW_POINTS ? i + 2 : maxSeg];
+    const subCount = i === maxSeg - 1 ? CURVE_SUBDIV + 1 : CURVE_SUBDIV;
+    for (let s = 0; s < subCount; s++) {
+      const t = s / CURVE_SUBDIV;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      const amp =
+        0.5 *
+        (2 * p1 +
+          (-p0 + p2) * t +
+          (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+          (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
+      const u = outIdx / (CURVE_POINTS - 1);
+      outX[outIdx] = -1.0 + u * 2.0;
+      const edgeShape = Math.pow(Math.sin(u * Math.PI), 0.45);
+      outY[outIdx] = amp * 0.28 * (0.25 + 0.75 * edgeShape);
+      outIdx++;
+    }
+  }
+}
+
 function buildRibbonStrip(
+  outVerts: Float32Array,
   xs: Float32Array,
   ys: Float32Array,
   count: number,
+  aspect: number,
   halfWidthNdc: number,
   r: number,
   g: number,
   b: number,
   baseAlpha: number
-): Float32Array {
-  // 2 vertices per point x 6 floats (x, y, r, g, b, a)
-  const verts = new Float32Array(count * 2 * 6);
+): void {
+  // 2 vertices per point x 7 floats (x, y, r, g, b, a, edge [-1..+1])
   let out = 0;
+  const invAspect = 1.0 / Math.max(0.25, aspect);
   for (let i = 0; i < count; i++) {
     const iPrev = i > 0 ? i - 1 : 0;
     const iNext = i + 1 < count ? i + 1 : count - 1;
-    let dx = xs[iNext] - xs[iPrev];
-    let dy = ys[iNext] - ys[iPrev];
-    const len = Math.hypot(dx, dy) || 1;
-    dx /= len;
-    dy /= len;
-    const nx = -dy * halfWidthNdc;
-    const ny = dx * halfWidthNdc;
-    const edgeFade = Math.sin((i / (count - 1)) * Math.PI);
-    const a = baseAlpha * (0.20 + 0.80 * edgeFade);
+    // Compute tangent in isotropic screen space so ribbon thickness stays uniform on steep curves
+    const dxIso = (xs[iNext] - xs[iPrev]) * aspect;
+    const dyIso = ys[iNext] - ys[iPrev];
+    const len = Math.hypot(dxIso, dyIso) || 1;
+    const nx = (-dyIso / len) * (halfWidthNdc * invAspect);
+    const ny = (dxIso / len) * halfWidthNdc;
+    const edgeFade = Math.pow(Math.sin((i / (count - 1)) * Math.PI), 0.35);
+    const a = baseAlpha * (0.28 + 0.72 * edgeFade);
 
-    verts[out++] = xs[i] + nx;
-    verts[out++] = ys[i] + ny;
-    verts[out++] = r;
-    verts[out++] = g;
-    verts[out++] = b;
-    verts[out++] = a;
+    outVerts[out++] = xs[i] + nx;
+    outVerts[out++] = ys[i] + ny;
+    outVerts[out++] = r;
+    outVerts[out++] = g;
+    outVerts[out++] = b;
+    outVerts[out++] = a;
+    outVerts[out++] = 1.0;
 
-    verts[out++] = xs[i] - nx;
-    verts[out++] = ys[i] - ny;
-    verts[out++] = r;
-    verts[out++] = g;
-    verts[out++] = b;
-    verts[out++] = a;
+    outVerts[out++] = xs[i] - nx;
+    outVerts[out++] = ys[i] - ny;
+    outVerts[out++] = r;
+    outVerts[out++] = g;
+    outVerts[out++] = b;
+    outVerts[out++] = a;
+    outVerts[out++] = -1.0;
   }
-  return verts;
 }
 
 const isTauri = (): boolean =>
@@ -114,25 +197,115 @@ const VibeCanvas: React.FC = () => {
 
     const params = new URLSearchParams(window.location.search);
     const previewTheme = params.get("previewTheme") ?? "amber";
+    const previewLayer = params.get("layer") ?? "top";
+    const previewBloom = Number(params.get("bloom") ?? "0.65");
+    const previewMaxFps = Number(params.get("fps") ?? "60");
     const useWebGl = params.get("hw") !== "0";
 
     let state: VibeFramePayload = {
       wave: new Array(128).fill(0),
       theme: previewTheme,
       hw_accel: useWebGl,
-      layer: "top",
+      layer: previewLayer,
       opacity: 0.68,
+      time_base_ms: 60,
+      bloom_intensity: Number.isFinite(previewBloom) ? previewBloom : 0.65,
+      max_fps: Number.isFinite(previewMaxFps) ? previewMaxFps : 60,
+      vsync: params.get("vsync") === "1",
       is_playing: true,
+      scope_color: null,
+      particle_color_1: "#FF943E",
+      particle_color_2: "#5B9BFF",
+      particle_speed: 1.0,
+      particle_direction: null,
+      reactive: params.get("reactive") === "1",
+      audio_energy: 0.0,
+      kick_energy: 0.0,
     };
 
     const particles = makeParticles();
-    const smoothWave = new Float32Array(128);
-    const waveX = new Float32Array(128);
-    const waveY = new Float32Array(128);
+    const smoothWave = new Float32Array(RAW_POINTS);
+    const tempWave = new Float32Array(RAW_POINTS);
+    const filteredWave = new Float32Array(RAW_POINTS);
+    const curveX = new Float32Array(CURVE_POINTS);
+    const curveY = new Float32Array(CURVE_POINTS);
+    const ribbonVerts = new Float32Array(CURVE_POINTS * 2 * FLOATS_PER_VERTEX);
+    const ptVerts = new Float32Array(particles.length * FLOATS_PER_VERTEX);
     let alive = true;
+    let hasLoadedFrame = !isTauri();
     let lastTime = performance.now();
     let lastPoll = 0;
-    let lastDraw2d = 0;
+    let pollInFlight = false;
+    let lastDraw = 0;
+    let smoothEnergy = 0;
+    let smoothKick = 0;
+    let smoothPeak = 0;
+    let idleTimer: number | null = null;
+    let wasScreensaver = false;
+
+    const setCursorHidden = (hide: boolean) => {
+      const val = hide ? "none" : "default";
+      document.documentElement.style.cursor = val;
+      canvas.style.cursor = val;
+    };
+
+    const clearIdleTimer = () => {
+      if (idleTimer !== null) {
+        window.clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      setCursorHidden(false);
+    };
+
+    const armIdleTimer = () => {
+      clearIdleTimer();
+      if (state.layer === "screensaver") {
+        idleTimer = window.setTimeout(() => {
+          if (alive && state.layer === "screensaver") {
+            setCursorHidden(true);
+          }
+        }, 2500);
+      }
+    };
+
+    const triggerScreensaverExit = () => {
+      if (state.layer !== "screensaver") return;
+      clearIdleTimer();
+      if (isTauri()) {
+        void invoke("exit_screensaver").catch(() => {});
+      }
+    };
+
+    const onMouseMoveOrEnter = () => armIdleTimer();
+    const onMouseLeave = () => clearIdleTimer();
+    const onMouseDown = (e: MouseEvent) => {
+      if (state.layer === "screensaver" && (e.button === 0 || e.button === 1 || e.button === 2)) {
+        e.preventDefault();
+        triggerScreensaverExit();
+      }
+    };
+    const onContextMenu = (e: MouseEvent) => {
+      if (state.layer === "screensaver") {
+        e.preventDefault();
+        triggerScreensaverExit();
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        state.layer === "screensaver" &&
+        (e.key === "Escape" || e.key === " " || e.key === "Enter" || e.key === "Backspace")
+      ) {
+        e.preventDefault();
+        triggerScreensaverExit();
+      }
+    };
+
+    canvas.addEventListener("mousemove", onMouseMoveOrEnter);
+    canvas.addEventListener("mouseenter", onMouseMoveOrEnter);
+    canvas.addEventListener("mouseleave", onMouseLeave);
+    canvas.addEventListener("mousedown", onMouseDown);
+    canvas.addEventListener("contextmenu", onContextMenu);
+    window.addEventListener("keydown", onKeyDown);
 
     let gl: WebGL2RenderingContext | null = null;
     if (useWebGl) {
@@ -148,34 +321,46 @@ const VibeCanvas: React.FC = () => {
     let glBuf: WebGLBuffer | null = null;
     let posLoc = -1;
     let colLoc = -1;
+    let edgeLoc = -1;
     let ptSizeLoc: WebGLUniformLocation | null = null;
     let isPointLoc: WebGLUniformLocation | null = null;
+    let edgeModeLoc: WebGLUniformLocation | null = null;
 
     if (gl) {
       const vsSrc = `#version 300 es
         in vec2 a_pos;
         in vec4 a_col;
+        in float a_edge;
         uniform float u_ptSize;
         out vec4 v_col;
+        out float v_edge;
         void main() {
           gl_Position = vec4(a_pos, 0.0, 1.0);
           gl_PointSize = u_ptSize;
           v_col = a_col;
+          v_edge = a_edge;
         }`;
       const fsSrc = `#version 300 es
         precision mediump float;
         in vec4 v_col;
+        in float v_edge;
         uniform int u_isPoint;
+        uniform int u_edgeMode;
         out vec4 outColor;
         void main() {
           if (u_isPoint == 1) {
             vec2 d = gl_PointCoord - vec2(0.5);
             float dist = length(d) * 2.0;
-            float glow = exp(-dist * dist * 2.8);
+            float glow = exp(-dist * dist * 2.6);
             if (dist > 1.0) discard;
-            outColor = vec4(v_col.rgb * v_col.a * glow, v_col.a * glow);
+            outColor = clamp(vec4(v_col.rgb * v_col.a * glow, v_col.a * glow), 0.0, 1.0);
           } else {
-            outColor = vec4(v_col.rgb * v_col.a, v_col.a);
+            float d = abs(v_edge);
+            float feather = u_edgeMode == 1
+              ? exp(-d * d * 3.0) * smoothstep(1.0, 0.72, d)
+              : smoothstep(1.0, 0.24, d);
+            float alpha = v_col.a * feather;
+            outColor = clamp(vec4(v_col.rgb * alpha, alpha), 0.0, 1.0);
           }
         }`;
       const compile = (type: number, src: string) => {
@@ -188,14 +373,20 @@ const VibeCanvas: React.FC = () => {
       gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
       gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
       gl.linkProgram(prog);
-      glProg = prog;
-      glBuf = gl.createBuffer();
-      posLoc = gl.getAttribLocation(prog, "a_pos");
-      colLoc = gl.getAttribLocation(prog, "a_col");
-      ptSizeLoc = gl.getUniformLocation(prog, "u_ptSize");
-      isPointLoc = gl.getUniformLocation(prog, "u_isPoint");
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      if (gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        glProg = prog;
+        glBuf = gl.createBuffer();
+        posLoc = gl.getAttribLocation(prog, "a_pos");
+        colLoc = gl.getAttribLocation(prog, "a_col");
+        edgeLoc = gl.getAttribLocation(prog, "a_edge");
+        ptSizeLoc = gl.getUniformLocation(prog, "u_ptSize");
+        isPointLoc = gl.getUniformLocation(prog, "u_isPoint");
+        edgeModeLoc = gl.getUniformLocation(prog, "u_edgeMode");
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      } else {
+        gl = null;
+      }
     }
 
     const ctx2d = gl ? null : canvas.getContext("2d");
@@ -203,169 +394,329 @@ const VibeCanvas: React.FC = () => {
     const tick = (now: number) => {
       if (!alive) return;
 
-      // Cap CPU-rendered 2D fallback to ~30fps to preserve GPU/CPU headroom during heavy games.
-      if (!gl && now - lastDraw2d < 32) {
+      const capFps = state.max_fps > 0 ? state.max_fps : 0;
+      const minIntervalMs = capFps > 0 ? 1000 / capFps : 0;
+      if (minIntervalMs > 0 && now - lastDraw < minIntervalMs - 0.5) {
         requestAnimationFrame(tick);
         return;
       }
-      lastDraw2d = now;
+      lastDraw = now;
 
       const dt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
 
-      if (now - lastPoll > 22) {
+      if (now - lastPoll > 14) {
         lastPoll = now;
         if (isTauri()) {
-          void invoke<VibeFramePayload>("get_vibe_frame").then((next) => {
-            if (alive) state = next;
-          });
+          if (!pollInFlight) {
+            pollInFlight = true;
+            void invoke<VibeFramePayload>("get_vibe_frame")
+              .then((next) => {
+                if (!alive) return;
+                state = next;
+                hasLoadedFrame = true;
+                if (state.layer === "screensaver" && !wasScreensaver) {
+                  wasScreensaver = true;
+                  armIdleTimer();
+                } else if (state.layer !== "screensaver" && wasScreensaver) {
+                  wasScreensaver = false;
+                  clearIdleTimer();
+                }
+              })
+              .catch(() => {})
+              .finally(() => {
+                pollInFlight = false;
+              });
+          }
         } else {
           const t = now * 0.003;
           state.wave = Array.from({ length: 128 }, (_, i) =>
             Math.sin(t + i * 0.14) * 0.28 + Math.sin(t * 2.3 + i * 0.07) * 0.14
           );
+          state.audio_energy = 0.4 + 0.3 * Math.sin(t * 1.4);
+          state.kick_energy = Math.max(0, Math.sin(t * 2.8)) ** 4;
         }
+      }
+
+      if (!hasLoadedFrame) {
+        requestAnimationFrame(tick);
+        return;
       }
 
       const dpr = window.devicePixelRatio || 1;
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
+      if (w <= 0 || h <= 0) {
+        requestAnimationFrame(tick);
+        return;
+      }
       if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
         canvas.width = Math.floor(w * dpr);
         canvas.height = Math.floor(h * dpr);
       }
 
-      for (let i = 0; i < 128; i++) {
+      for (let i = 0; i < RAW_POINTS; i++) {
         const target = state.is_playing ? (state.wave[i] ?? 0) : 0;
-        smoothWave[i] = smoothWave[i] * 0.62 + target * 0.38;
+        smoothWave[i] = smoothWave[i] * 0.68 + target * 0.32;
       }
+      smoothAndSubdivideWave(smoothWave, tempWave, filteredWave, curveX, curveY);
+
+      const speedMult = Math.max(0.3, Math.min(3.0, state.particle_speed || 1.0));
+      const targetEnergy = state.is_playing ? state.audio_energy : 0;
+      const targetKick = state.is_playing ? state.kick_energy : 0;
+      const targetPeak = state.is_playing ? Math.max(targetEnergy, targetKick * 1.15) : 0;
+      smoothEnergy = smoothEnergy * 0.80 + targetEnergy * 0.20;
+      smoothKick = smoothKick * 0.72 + targetKick * 0.28;
+      smoothPeak =
+        targetPeak > smoothPeak
+          ? smoothPeak * 0.45 + targetPeak * 0.55
+          : smoothPeak * 0.84 + targetPeak * 0.16;
+
+      const reactSpeed = state.reactive ? (0.85 + smoothEnergy * 1.9 + smoothKick * 2.4) : 1.0;
+      const reactGlow = state.reactive ? (0.76 + smoothPeak * 0.52 + smoothKick * 0.58) : 1.0;
+      const baseBloom = Math.max(0.0, Math.min(1.5, state.bloom_intensity ?? 0.65));
+      const effectiveBloom = baseBloom * (state.reactive ? (0.72 + smoothPeak * 0.95 + smoothKick * 0.65) : 1.0);
+      const effectiveSpeed = speedMult * reactSpeed;
+
+      const hasFixedDir = typeof state.particle_direction === "number" && Number.isFinite(state.particle_direction);
+      const dirRad = hasFixedDir ? ((state.particle_direction as number) * Math.PI) / 180 : 0;
+      const dirX = Math.sin(dirRad);
+      const dirY = -Math.cos(dirRad);
 
       for (const p of particles) {
-        p.phase += dt * (p.kind === "firefly" ? 1.4 : 3.2);
-        if (p.kind === "firefly") {
-          p.x += (p.vx + Math.sin(p.phase * 0.6) * 0.006) * dt;
-          p.y += (p.vy + Math.cos(p.phase * 0.5) * 0.005) * dt;
-          if (p.x < -0.02) p.x = 1.02;
-          if (p.x > 1.02) p.x = -0.02;
-          if (p.y < -0.02) p.y = 1.02;
-          if (p.y > 1.02) p.y = -0.02;
+        p.phase += dt * (p.group === 2 ? 1.5 : 2.6) * effectiveSpeed;
+        if (hasFixedDir) {
+          const flow = 0.030 * (0.7 + 0.3 * (p.size / 4.5));
+          const sway = Math.sin(p.phase * 0.6) * 0.005;
+          p.x += (dirX * flow - dirY * sway) * dt * effectiveSpeed;
+          p.y += (dirY * flow + dirX * sway) * dt * effectiveSpeed;
         } else {
-          p.x += (p.vx + Math.sin(p.phase) * 0.012) * dt;
-          p.y += p.vy * dt;
-          p.life += dt * 0.16;
-          if (p.y < 0.05 || p.life >= 1.0) {
-            p.x = Math.random();
-            p.y = 0.88 + Math.random() * 0.14;
-            p.life = 0.0;
+          const dx = p.vx + Math.sin(p.phase * 0.7) * 0.009;
+          const dy = (p.driftUp ? -Math.abs(p.vy) - 0.010 : p.vy) + Math.cos(p.phase * 0.6) * 0.008;
+          p.x += dx * dt * effectiveSpeed;
+          p.y += dy * dt * effectiveSpeed;
+
+          if (state.reactive && smoothKick > 0.25) {
+            // Subtle outward drift push away from center in Auto mode during kick hits
+            const ox = p.x - 0.5;
+            const oy = p.y - 0.5;
+            const dist = Math.hypot(ox, oy) || 0.01;
+            p.x += (ox / dist) * smoothKick * 0.018 * dt * speedMult;
+            p.y += (oy / dist) * smoothKick * 0.018 * dt * speedMult;
           }
         }
+
+        if (p.x < -0.02) p.x = 1.02;
+        if (p.x > 1.02) p.x = -0.02;
+        if (p.y < -0.02) p.y = 1.02;
+        if (p.y > 1.02) p.y = -0.02;
       }
 
-      const [r, g, b] = THEME_RGB[state.theme] ?? THEME_RGB.amber;
-      const nr = r / 255;
-      const ng = g / 255;
-      const nb = b / 255;
+      const themeRgb = THEME_RGB[state.theme] ?? THEME_RGB.amber;
+      const [sr, sg, sb] = parseHexRgb(state.scope_color, themeRgb);
+      const [p1r, p1g, p1b] = parseHexRgb(state.particle_color_1, [255, 148, 62]);
+      const [p2r, p2g, p2b] = parseHexRgb(state.particle_color_2, [91, 155, 255]);
       const op = Math.max(0.15, Math.min(1.0, state.opacity));
+      const isScreensaver = state.layer === "screensaver";
 
       if (gl && glProg && glBuf) {
         gl.viewport(0, 0, canvas.width, canvas.height);
-        gl.clearColor(0, 0, 0, 0);
+        gl.clearColor(0, 0, 0, isScreensaver ? 1 : 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.useProgram(glProg);
         gl.bindBuffer(gl.ARRAY_BUFFER, glBuf);
-
-        for (let i = 0; i < 128; i++) {
-          const u = i / 127;
-          waveX[i] = -0.52 + u * 1.04;
-          waveY[i] = smoothWave[i] * 0.28 * Math.sin(u * Math.PI);
-        }
-
-        // Convert pixel thickness to NDC so the ribbon renders identically across DPIs and Direct3D11 ANGLE.
-        const pxToNdc = 2.0 / Math.max(1, h);
-        gl.uniform1i(isPointLoc, 0);
         gl.enableVertexAttribArray(posLoc);
         gl.enableVertexAttribArray(colLoc);
+        if (edgeLoc >= 0) {
+          gl.enableVertexAttribArray(edgeLoc);
+        }
 
-        // Pass 1: Soft phosphor outer glow ribbon (12px total width)
-        const glowStrip = buildRibbonStrip(waveX, waveY, 128, 6.0 * pxToNdc, nr, ng, nb, op * 0.18);
-        gl.bufferData(gl.ARRAY_BUFFER, glowStrip, gl.DYNAMIC_DRAW);
-        gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 24, 0);
-        gl.vertexAttribPointer(colLoc, 4, gl.FLOAT, false, 24, 8);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 256);
+        const bindAttribs = () => {
+          gl!.vertexAttribPointer(posLoc, 2, gl!.FLOAT, false, VERTEX_STRIDE_BYTES, 0);
+          gl!.vertexAttribPointer(colLoc, 4, gl!.FLOAT, false, VERTEX_STRIDE_BYTES, 8);
+          if (edgeLoc >= 0) {
+            gl!.vertexAttribPointer(edgeLoc, 1, gl!.FLOAT, false, VERTEX_STRIDE_BYTES, 24);
+          }
+        };
 
-        // Pass 2: Crisp core waveform ribbon (3px total width)
-        const coreStrip = buildRibbonStrip(waveX, waveY, 128, 1.5 * pxToNdc, nr, ng, nb, op * 0.92);
-        gl.bufferData(gl.ARRAY_BUFFER, coreStrip, gl.DYNAMIC_DRAW);
-        gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 24, 0);
-        gl.vertexAttribPointer(colLoc, 4, gl.FLOAT, false, 24, 8);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 256);
-
-        // Pass 3: Fireflies & rising warm embers
+        // Pass 1: Wide-spread particles FIRST (background layer so oscilloscope keeps pure hue)
         gl.uniform1i(isPointLoc, 1);
-        const ptVerts = new Float32Array(particles.length * 6);
+        gl.uniform1i(edgeModeLoc, 0);
+        const ptScale = state.reactive ? 1.0 + smoothKick * 0.65 + smoothEnergy * 0.25 : 1.0;
+
+        if (effectiveBloom > 0.01) {
+          gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          let bOut = 0;
+          const bloomGain = Math.min(0.65, 0.26 * effectiveBloom);
+          for (const p of particles) {
+            ptVerts[bOut++] = p.x * 2 - 1;
+            ptVerts[bOut++] = 1 - p.y * 2;
+            const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(p.phase));
+            const alpha = Math.min(1.0, op * pulse * reactGlow * bloomGain);
+            if (p.group === 1) {
+              ptVerts[bOut++] = p1r / 255;
+              ptVerts[bOut++] = p1g / 255;
+              ptVerts[bOut++] = p1b / 255;
+            } else {
+              ptVerts[bOut++] = p2r / 255;
+              ptVerts[bOut++] = p2g / 255;
+              ptVerts[bOut++] = p2b / 255;
+            }
+            ptVerts[bOut++] = alpha;
+            ptVerts[bOut++] = 0.0;
+          }
+          gl.uniform1f(ptSizeLoc, 15.0 * dpr * ptScale * (1.8 + effectiveBloom * 1.4));
+          gl.bufferData(gl.ARRAY_BUFFER, ptVerts, gl.DYNAMIC_DRAW);
+          bindAttribs();
+          gl.drawArrays(gl.POINTS, 0, particles.length);
+        }
+
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
         let pOut = 0;
         for (const p of particles) {
-          const xNdc = p.x * 2 - 1;
-          const yNdc = 1 - p.y * 2;
-          ptVerts[pOut++] = xNdc;
-          ptVerts[pOut++] = yNdc;
-          if (p.kind === "firefly") {
-            const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(p.phase));
-            ptVerts[pOut++] = nr;
-            ptVerts[pOut++] = ng;
-            ptVerts[pOut++] = nb;
-            ptVerts[pOut++] = op * 0.65 * pulse;
+          ptVerts[pOut++] = p.x * 2 - 1;
+          ptVerts[pOut++] = 1 - p.y * 2;
+          const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(p.phase));
+          const alpha = Math.min(1.0, op * 0.72 * pulse * reactGlow);
+          if (p.group === 1) {
+            ptVerts[pOut++] = p1r / 255;
+            ptVerts[pOut++] = p1g / 255;
+            ptVerts[pOut++] = p1b / 255;
           } else {
-            const fade = Math.sin(p.life * Math.PI);
-            ptVerts[pOut++] = 1.0;
-            ptVerts[pOut++] = 0.58;
-            ptVerts[pOut++] = 0.24;
-            ptVerts[pOut++] = op * 0.72 * fade;
+            ptVerts[pOut++] = p2r / 255;
+            ptVerts[pOut++] = p2g / 255;
+            ptVerts[pOut++] = p2b / 255;
           }
+          ptVerts[pOut++] = alpha;
+          ptVerts[pOut++] = 0.0;
         }
-        gl.uniform1f(ptSizeLoc, 15.0 * dpr);
+        gl.uniform1f(ptSizeLoc, 15.0 * dpr * ptScale);
         gl.bufferData(gl.ARRAY_BUFFER, ptVerts, gl.DYNAMIC_DRAW);
-        gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 24, 0);
-        gl.vertexAttribPointer(colLoc, 4, gl.FLOAT, false, 24, 8);
+        bindAttribs();
         gl.drawArrays(gl.POINTS, 0, particles.length);
+
+        // Pass 2: Full-width edge-to-edge smoothed oscilloscope ON TOP
+        const aspect = w / Math.max(1, h);
+        const pxToNdc = 2.0 / Math.max(1, h);
+        const ribbonVertCount = CURVE_POINTS * 2;
+        gl.uniform1i(isPointLoc, 0);
+
+        const nsr = sr / 255;
+        const nsg = sg / 255;
+        const nsb = sb / 255;
+        const peakLift = state.reactive ? Math.min(0.26, smoothPeak * 0.22 * effectiveBloom) : 0;
+        const coreR = Math.min(1.0, nsr + (1.0 - nsr) * peakLift);
+        const coreG = Math.min(1.0, nsg + (1.0 - nsg) * peakLift);
+        const coreB = Math.min(1.0, nsb + (1.0 - nsb) * peakLift);
+
+        if (effectiveBloom > 0.01) {
+          gl.uniform1i(edgeModeLoc, 1);
+          gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          buildRibbonStrip(
+            ribbonVerts,
+            curveX,
+            curveY,
+            CURVE_POINTS,
+            aspect,
+            (14.0 + 16.0 * effectiveBloom) * pxToNdc,
+            nsr,
+            nsg,
+            nsb,
+            Math.min(0.58, op * 0.20 * effectiveBloom)
+          );
+          gl.bufferData(gl.ARRAY_BUFFER, ribbonVerts, gl.DYNAMIC_DRAW);
+          bindAttribs();
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, ribbonVertCount);
+
+          buildRibbonStrip(
+            ribbonVerts,
+            curveX,
+            curveY,
+            CURVE_POINTS,
+            aspect,
+            (5.5 + 5.5 * effectiveBloom) * pxToNdc,
+            nsr,
+            nsg,
+            nsb,
+            Math.min(0.80, op * 0.34 * effectiveBloom)
+          );
+          gl.bufferData(gl.ARRAY_BUFFER, ribbonVerts, gl.DYNAMIC_DRAW);
+          bindAttribs();
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, ribbonVertCount);
+        }
+
+        // Feathered antialiased core waveform ribbon
+        gl.uniform1i(edgeModeLoc, 0);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        buildRibbonStrip(
+          ribbonVerts,
+          curveX,
+          curveY,
+          CURVE_POINTS,
+          aspect,
+          2.15 * pxToNdc,
+          coreR,
+          coreG,
+          coreB,
+          op * 0.94
+        );
+        gl.bufferData(gl.ARRAY_BUFFER, ribbonVerts, gl.DYNAMIC_DRAW);
+        bindAttribs();
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, ribbonVertCount);
       } else if (ctx2d) {
         ctx2d.save();
         ctx2d.scale(dpr, dpr);
-        ctx2d.clearRect(0, 0, w, h);
-
-        const startX = w * 0.24;
-        const spanW = w * 0.52;
-        const midY = h * 0.5;
-        ctx2d.beginPath();
-        for (let i = 0; i < 128; i++) {
-          const u = i / 127;
-          const x = startX + u * spanW;
-          const edge = Math.sin(u * Math.PI);
-          const y = midY - smoothWave[i] * (h * 0.14) * edge;
-          if (i === 0) ctx2d.moveTo(x, y);
-          else ctx2d.lineTo(x, y);
+        if (isScreensaver) {
+          ctx2d.fillStyle = "#000000";
+          ctx2d.fillRect(0, 0, w, h);
+        } else {
+          ctx2d.clearRect(0, 0, w, h);
         }
-        ctx2d.strokeStyle = `rgba(${r}, ${g}, ${b}, ${op * 0.85})`;
-        ctx2d.lineWidth = 2.4;
-        ctx2d.stroke();
 
+        // Particles first (background)
+        const radiusScale = state.reactive ? 1.0 + smoothKick * 0.65 + smoothEnergy * 0.25 : 1.0;
         for (const p of particles) {
           const px = p.x * w;
           const py = p.y * h;
-          if (p.kind === "firefly") {
-            const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(p.phase));
-            ctx2d.fillStyle = `rgba(${r}, ${g}, ${b}, ${op * 0.55 * pulse})`;
+          const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(p.phase));
+          const alpha = Math.min(1.0, op * 0.66 * pulse * reactGlow);
+          const [pr, pg, pb] = p.group === 1 ? [p1r, p1g, p1b] : [p2r, p2g, p2b];
+          const rCore = p.size * radiusScale;
+
+          if (effectiveBloom > 0.01) {
+            ctx2d.fillStyle = `rgba(${pr}, ${pg}, ${pb}, ${Math.min(0.45, alpha * 0.28 * effectiveBloom)})`;
             ctx2d.beginPath();
-            ctx2d.arc(px, py, p.size, 0, Math.PI * 2);
-            ctx2d.fill();
-          } else {
-            const fade = Math.sin(p.life * Math.PI);
-            ctx2d.fillStyle = `rgba(255, 148, 62, ${op * 0.65 * fade})`;
-            ctx2d.beginPath();
-            ctx2d.arc(px, py, p.size, 0, Math.PI * 2);
+            ctx2d.arc(px, py, rCore * (1.9 + effectiveBloom * 1.3), 0, Math.PI * 2);
             ctx2d.fill();
           }
+
+          ctx2d.fillStyle = `rgba(${pr}, ${pg}, ${pb}, ${alpha})`;
+          ctx2d.beginPath();
+          ctx2d.arc(px, py, rCore, 0, Math.PI * 2);
+          ctx2d.fill();
         }
+
+        // Rounded Catmull-Rom oscilloscope on top (foreground)
+        ctx2d.lineJoin = "round";
+        ctx2d.lineCap = "round";
+        ctx2d.beginPath();
+        for (let i = 0; i < CURVE_POINTS; i++) {
+          const x = (curveX[i] + 1.0) * 0.5 * w;
+          const y = (1.0 - curveY[i]) * 0.5 * h;
+          if (i === 0) ctx2d.moveTo(x, y);
+          else ctx2d.lineTo(x, y);
+        }
+        if (effectiveBloom > 0.01) {
+          ctx2d.strokeStyle = `rgba(${sr}, ${sg}, ${sb}, ${Math.min(0.45, op * 0.14 * effectiveBloom)})`;
+          ctx2d.lineWidth = 10.0 + 12.0 * effectiveBloom;
+          ctx2d.stroke();
+          ctx2d.strokeStyle = `rgba(${sr}, ${sg}, ${sb}, ${Math.min(0.7, op * 0.28 * effectiveBloom)})`;
+          ctx2d.lineWidth = 4.0 + 5.0 * effectiveBloom;
+          ctx2d.stroke();
+        }
+        ctx2d.strokeStyle = `rgba(${sr}, ${sg}, ${sb}, ${op * 0.90})`;
+        ctx2d.lineWidth = 2.4;
+        ctx2d.stroke();
         ctx2d.restore();
       }
 
@@ -375,7 +726,14 @@ const VibeCanvas: React.FC = () => {
     const id = requestAnimationFrame(tick);
     return () => {
       alive = false;
+      clearIdleTimer();
       cancelAnimationFrame(id);
+      canvas.removeEventListener("mousemove", onMouseMoveOrEnter);
+      canvas.removeEventListener("mouseenter", onMouseMoveOrEnter);
+      canvas.removeEventListener("mouseleave", onMouseLeave);
+      canvas.removeEventListener("mousedown", onMouseDown);
+      canvas.removeEventListener("contextmenu", onContextMenu);
+      window.removeEventListener("keydown", onKeyDown);
     };
   }, []);
 

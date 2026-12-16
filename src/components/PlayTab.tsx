@@ -184,70 +184,75 @@ export const PlayTab: React.FC<PlayTabProps> = ({
 
   const statusLabel = playback.is_muted
     ? "Muted"
-    : playback.is_ducked
-      ? "Ducked 20%"
-      : playback.is_playing
-        ? "Playing"
-        : "Paused";
+    : playback.paused_by_media
+      ? "Media Paused"
+      : playback.comm_attenuated
+        ? "Comms Duck"
+        : playback.is_ducked
+          ? "Ducked 20%"
+          : playback.is_playing
+            ? "Playing"
+            : "Paused";
 
   return (
     <div className="tab-panel-enter flex flex-col gap-3">
-      {/* Now Playing & Visualizer Deck */}
-      <section
-        aria-label="Now playing"
-        className="rounded-lg border p-3"
-        style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
-      >
-        <div className="flex items-start justify-between gap-2">
-          <div>
-            <div className="flex items-center gap-2">
-              <span
-                className="inline-block h-2 w-2 rounded-full"
-                style={{
-                  backgroundColor:
-                    playback.is_playing && !playback.is_muted ? "var(--accent)" : "var(--muted)",
-                }}
-                aria-hidden="true"
-              />
-              <span className="text-xs font-medium" style={{ color: "var(--muted)" }}>
-                {statusLabel} · Track {playback.track_number} ({playback.phase})
-              </span>
+      {/* Recessed LCD Display & Hardware Transport */}
+      <section aria-label="Now playing">
+        <div className="hw-lcd p-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className="inline-block h-1.5 w-1.5 shrink-0 rounded-[1px]"
+                  style={{
+                    backgroundColor:
+                      playback.is_playing && !playback.is_muted ? "var(--accent)" : "var(--muted)",
+                  }}
+                  aria-hidden="true"
+                />
+                <span className="truncate font-mono-readout text-[11px]" style={{ color: "var(--muted)" }}>
+                  {statusLabel} · Track {playback.track_number} ({playback.phase})
+                </span>
+              </div>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span className="font-mono-readout text-xl font-medium" style={{ color: "var(--text)" }}>
+                  {playback.current_chord}
+                </span>
+                <span className="font-mono-readout text-xs" style={{ color: "var(--muted)" }}>
+                  next {playback.next_chord}
+                </span>
+              </div>
+              <div className="mt-0.5 truncate text-[10px]" style={{ color: "var(--muted)" }}>
+                {playback.kit_label} · {playback.keys_label} · {playback.lead_label}
+              </div>
             </div>
-            <div className="mt-1 flex items-baseline gap-2">
-              <span className="font-mono-readout text-xl font-medium" style={{ color: "var(--text)" }}>
-                {playback.current_chord}
-              </span>
-              <span className="font-mono-readout text-xs" style={{ color: "var(--muted)" }}>
-                next {playback.next_chord}
-              </span>
+
+            <div className="shrink-0 text-right font-mono-readout text-xs" style={{ color: "var(--muted)" }}>
+              <div style={{ color: "var(--text)" }}>
+                {playback.key_label} · {playback.time_signature}
+              </div>
+              <div>
+                Bar {playback.bar_index}/{playback.total_bars}
+              </div>
             </div>
           </div>
 
-          <div className="text-right font-mono-readout text-xs" style={{ color: "var(--muted)" }}>
-            <div style={{ color: "var(--text)" }}>
-              {playback.key_label} · {playback.time_signature}
-            </div>
-            <div>
-              Bar {playback.bar_index}/{playback.total_bars}
-            </div>
-          </div>
+          <canvas
+            ref={canvasRef}
+            className="mt-2 h-11 w-full"
+            aria-label="Live audio spectrum"
+          />
         </div>
 
-        <canvas
-          ref={canvasRef}
-          className="mt-2.5 h-11 w-full rounded"
-          aria-label="Live audio spectrum"
-        />
-
-        {/* Transport Controls (Rewind, Play/Pause, Next, Loop Track) */}
-        <div className="mt-2.5 flex items-center justify-between gap-2">
+        {/* Chamfered Hardware Transport Pads */}
+        <div className="mt-2 flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => void api.rewindPhrase().then(onPlaybackChange)}
             disabled={playback.rewind_depth <= 1}
             title="Rewind phrase"
             aria-label="Rewind phrase"
-            className="flex h-9 w-11 items-center justify-center rounded-md border text-xs font-medium transition-colors"
+            className="hw-pad flex h-9 w-11 items-center justify-center text-xs font-medium"
             style={{
               backgroundColor: "var(--raised)",
               borderColor: "var(--border)",
@@ -261,9 +266,10 @@ export const PlayTab: React.FC<PlayTabProps> = ({
             type="button"
             onClick={() => void api.togglePlay().then(onPlaybackChange)}
             aria-label={playback.is_playing ? "Pause music" : "Play music"}
-            className="flex h-9 flex-1 items-center justify-center gap-2 rounded-md text-xs font-semibold transition-opacity hover:opacity-90"
+            className="hw-pad flex h-9 flex-1 items-center justify-center gap-2 text-xs font-semibold"
             style={{
               backgroundColor: "var(--accent)",
+              borderColor: "var(--accent)",
               color: "var(--on-accent)",
             }}
           >
@@ -274,9 +280,9 @@ export const PlayTab: React.FC<PlayTabProps> = ({
           <button
             type="button"
             onClick={() => void api.nextTrack().then(onPlaybackChange)}
-            title="Smooth transition to next track"
+            title="Next track"
             aria-label="Next track"
-            className="flex h-9 w-11 items-center justify-center rounded-md border text-xs font-medium transition-colors"
+            className="hw-pad flex h-9 w-11 items-center justify-center text-xs font-medium"
             style={{
               backgroundColor: "var(--raised)",
               borderColor: "var(--border)",
@@ -290,8 +296,8 @@ export const PlayTab: React.FC<PlayTabProps> = ({
             type="button"
             onClick={() => void api.setLoopTrack(!playback.loop_track).then(onPlaybackChange)}
             aria-pressed={playback.loop_track}
-            title="Loop current track indefinitely"
-            className="flex h-9 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors"
+            title="Loop track"
+            className="hw-pad flex h-9 items-center gap-1.5 px-2.5 text-xs font-medium"
             style={{
               backgroundColor: playback.loop_track ? "var(--accent)" : "var(--raised)",
               borderColor: playback.loop_track ? "var(--accent)" : "var(--border)",
@@ -304,18 +310,16 @@ export const PlayTab: React.FC<PlayTabProps> = ({
         </div>
       </section>
 
-      {/* Mood & Groove Controls */}
-      <section
-        aria-label="Mood and tempo"
-        className="rounded-lg border p-3"
-        style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
-      >
+      <div className="hw-divider" />
+
+      {/* Mood Pads & Groove Faders */}
+      <section aria-label="Mood and tempo">
         <div className="mb-2 flex items-center justify-between">
           <span className="text-xs font-semibold" style={{ color: "var(--text)" }}>
-            Mood Preset
+            Mood
           </span>
           <span className="font-mono-readout text-[11px]" style={{ color: "var(--muted)" }}>
-            {playback.loop_track ? "Looping Track" : "Auto-Mix Radio"}
+            {playback.loop_track ? "Loop" : "Radio"}
           </span>
         </div>
 
@@ -328,7 +332,7 @@ export const PlayTab: React.FC<PlayTabProps> = ({
                 type="button"
                 aria-pressed={active}
                 onClick={() => void api.setMood(m.id).then(onPlaybackChange)}
-                className="rounded-md border px-2.5 py-1 text-xs font-medium transition-colors"
+                className="hw-pad px-2.5 py-1 text-xs font-medium"
                 style={{
                   backgroundColor: active ? "var(--accent)" : "var(--raised)",
                   borderColor: active ? "var(--accent)" : "var(--border)",
@@ -343,20 +347,20 @@ export const PlayTab: React.FC<PlayTabProps> = ({
 
         {playback.mood === "custom" && (
           <div
-            className="mt-2.5 flex flex-col gap-2 rounded-md border p-2.5"
-            style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)" }}
+            className="mt-2.5 flex flex-col gap-2 rounded-[4px] border p-2.5"
+            style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
           >
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label htmlFor="play-prog-root" className="mb-1 block text-[11px]" style={{ color: "var(--muted)" }}>
-                  Key Root
+                  Key
                 </label>
                 <select
                   id="play-prog-root"
                   value={progRoot}
                   onChange={(e) => setProgRoot(e.target.value)}
-                  className="w-full rounded border px-2 py-1 text-xs"
-                  style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", color: "var(--text)" }}
+                  className="w-full rounded-[4px] border px-2 py-1 text-xs"
+                  style={{ backgroundColor: "var(--lcd)", borderColor: "var(--border)", color: "var(--text)" }}
                 >
                   {ROOTS.map((r) => (
                     <option key={r} value={r}>
@@ -367,14 +371,14 @@ export const PlayTab: React.FC<PlayTabProps> = ({
               </div>
               <div>
                 <label htmlFor="play-prog-mode" className="mb-1 block text-[11px]" style={{ color: "var(--muted)" }}>
-                  Scale Mode
+                  Scale
                 </label>
                 <select
                   id="play-prog-mode"
                   value={progMode}
                   onChange={(e) => setProgMode(e.target.value)}
-                  className="w-full rounded border px-2 py-1 text-xs"
-                  style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", color: "var(--text)" }}
+                  className="w-full rounded-[4px] border px-2 py-1 text-xs"
+                  style={{ backgroundColor: "var(--lcd)", borderColor: "var(--border)", color: "var(--text)" }}
                 >
                   {MODES.map((m) => (
                     <option key={m.id} value={m.id}>
@@ -395,8 +399,8 @@ export const PlayTab: React.FC<PlayTabProps> = ({
                     next[idx] = e.target.value;
                     setProgChords(next);
                   }}
-                  className="font-mono-readout rounded border px-1 py-1 text-[11px]"
-                  style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", color: "var(--text)" }}
+                  className="font-mono-readout rounded-[4px] border px-1 py-1 text-[11px]"
+                  style={{ backgroundColor: "var(--lcd)", borderColor: "var(--border)", color: "var(--text)" }}
                 >
                   {JAZZ_CHORD_OPTIONS.map((opt) => (
                     <option key={opt} value={opt}>
@@ -413,17 +417,21 @@ export const PlayTab: React.FC<PlayTabProps> = ({
                   .setCustomProgression(progRoot, progMode, progChords)
                   .then(async () => {
                     await onHydrateAll();
-                    setProgStatus("Custom progression queued.");
+                    setProgStatus("Queued.");
                     setTimeout(() => setProgStatus(null), 2200);
                   })
                   .catch((err) => {
                     setProgStatus(err instanceof Error ? err.message : "Failed to apply.");
                   });
               }}
-              className="rounded py-1.5 text-xs font-semibold"
-              style={{ backgroundColor: "var(--accent)", color: "var(--on-accent)" }}
+              className="hw-pad py-1.5 text-xs font-semibold"
+              style={{
+                backgroundColor: "var(--accent)",
+                borderColor: "var(--accent)",
+                color: "var(--on-accent)",
+              }}
             >
-              Apply Custom Chords
+              Apply Progression
             </button>
             {progStatus && (
               <div className="text-[11px]" style={{ color: "var(--accent)" }}>
@@ -486,15 +494,13 @@ export const PlayTab: React.FC<PlayTabProps> = ({
         </div>
       </section>
 
-      {/* Vibe Seed Copy / Import */}
-      <section
-        aria-label="Vibe seed"
-        className="rounded-lg border p-2.5"
-        style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
-      >
-        <div className="mb-1.5 flex items-center justify-between">
+      <div className="hw-divider" />
+
+      {/* Seed Bar */}
+      <section aria-label="Vibe seed">
+        <div className="mb-1 flex items-center justify-between">
           <label htmlFor="vibe-seed-input" className="text-xs font-semibold" style={{ color: "var(--text)" }}>
-            Vibe Seed
+            Seed
           </label>
           {seedFeedback && (
             <span
@@ -511,9 +517,9 @@ export const PlayTab: React.FC<PlayTabProps> = ({
             type="text"
             value={seedInput}
             onChange={(e) => setSeedInput(e.target.value)}
-            className="font-mono-readout min-w-0 flex-1 rounded-md border px-2 py-1 text-[11px]"
+            className="font-mono-readout min-w-0 flex-1 rounded-[4px] border px-2 py-1 text-[11px]"
             style={{
-              backgroundColor: "var(--bg)",
+              backgroundColor: "var(--lcd)",
               borderColor: "var(--border)",
               color: "var(--text)",
             }}
@@ -521,7 +527,7 @@ export const PlayTab: React.FC<PlayTabProps> = ({
           <button
             type="button"
             onClick={() => void handleCopySeed()}
-            className="rounded-md border px-2 py-1 text-xs font-medium"
+            className="hw-pad px-2.5 py-1 text-xs font-medium"
             style={{
               backgroundColor: "var(--raised)",
               borderColor: "var(--border)",
@@ -533,7 +539,7 @@ export const PlayTab: React.FC<PlayTabProps> = ({
           <button
             type="button"
             onClick={() => void handleLoadSeed()}
-            className="rounded-md border px-2 py-1 text-xs font-medium"
+            className="hw-pad px-2.5 py-1 text-xs font-medium"
             style={{
               backgroundColor: "var(--raised)",
               borderColor: "var(--border)",
