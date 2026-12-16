@@ -1,4 +1,4 @@
-use crate::audio::dsp::{OSCILLOSCOPE_LEN, VISUALIZER_BINS};
+use crate::audio::dsp::VISUALIZER_BINS;
 use crate::audio::engine::PlaybackSnapshot;
 use crate::audio::output::{AudioDeviceList, AudioEngineStatus};
 use crate::audio::radio::build_track_spec;
@@ -131,9 +131,16 @@ pub fn get_visualizer_frame(audio: State<'_, AudioHost>) -> Vec<f32> {
 pub fn get_vibe_frame(audio: State<'_, AudioHost>) -> VibeFramePayload {
     let cfg = audio.config.lock().clone();
     let time_base_ms = cfg.vibe.time_base_ms.clamp(15.0, 180.0);
-    let wave: [f32; OSCILLOSCOPE_LEN] = audio.oscilloscope_frame_ms(time_base_ms);
-    let (audio_energy, kick_energy) = audio.vibe_energy();
-    let snap = audio.snapshot();
+    let (wave, audio_energy, kick_energy, is_playing) = if cfg.vibe.use_desktop_audio {
+        let w = audio.desktop_oscilloscope_frame_ms(time_base_ms);
+        let (e, k) = audio.desktop_vibe_energy();
+        (w, e, k, true)
+    } else {
+        let w = audio.oscilloscope_frame_ms(time_base_ms);
+        let (e, k) = audio.vibe_energy();
+        let snap = audio.snapshot();
+        (w, e, k, snap.is_playing && !snap.is_muted)
+    };
     VibeFramePayload {
         wave: wave.to_vec(),
         theme: cfg.theme,
@@ -147,7 +154,7 @@ pub fn get_vibe_frame(audio: State<'_, AudioHost>) -> VibeFramePayload {
             _ => 60,
         },
         vsync: cfg.vibe.vsync,
-        is_playing: snap.is_playing && !snap.is_muted,
+        is_playing,
         scope_color: cfg.vibe.scope_color,
         particle_color_1: cfg.vibe.particle_color_1,
         particle_color_2: cfg.vibe.particle_color_2,
@@ -483,6 +490,11 @@ pub async fn update_vibe_settings(
         &app,
         prev_hw != cfg.vibe.hw_accel || prev_vsync != cfg.vibe.vsync,
     );
+    let vibe_on = app
+        .state::<AppControlState>()
+        .vibe_active
+        .load(Ordering::Acquire);
+    audio.sync_desktop_loopback(vibe_on);
     Ok(cfg)
 }
 

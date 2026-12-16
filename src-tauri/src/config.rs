@@ -215,6 +215,8 @@ pub struct VibeModeConfig {
     pub particle_direction: Option<f32>,
     #[serde(default)]
     pub reactive: bool,
+    #[serde(default)]
+    pub use_desktop_audio: bool,
 }
 
 impl Default for VibeModeConfig {
@@ -233,6 +235,7 @@ impl Default for VibeModeConfig {
             particle_speed: default_particle_speed(),
             particle_direction: None,
             reactive: false,
+            use_desktop_audio: false,
         }
     }
 }
@@ -367,11 +370,13 @@ mod tests {
         assert_eq!(cfg.vibe.particle_color_2, "#5B9BFF");
         assert!((cfg.vibe.particle_speed - 1.0).abs() < 1e-4);
         assert!(!cfg.vibe.reactive);
+        assert!(!cfg.vibe.use_desktop_audio);
         assert!((cfg.vibe.bloom_intensity - 0.65).abs() < 1e-4);
         assert!((cfg.vibe.time_base_ms - 60.0).abs() < 1e-4);
         assert!(cfg.vibe.particle_direction.is_none());
         assert_eq!(cfg.vibe.max_fps, 60);
         assert!(!cfg.vibe.vsync);
+        assert!(!cfg.vibe.use_desktop_audio);
         assert!(!cfg.glass_window);
         assert!((cfg.stems.piano.volume - 0.75).abs() < 1e-4);
         assert!((cfg.stems.bass.volume - 0.75).abs() < 1e-4);
@@ -390,6 +395,7 @@ mod tests {
         assert!(cfg.vibe.particle_direction.is_none());
         assert_eq!(cfg.vibe.max_fps, 60);
         assert!(!cfg.vibe.vsync);
+        assert!(!cfg.vibe.use_desktop_audio);
         assert!(!cfg.glass_window);
     }
 

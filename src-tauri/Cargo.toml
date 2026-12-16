@@ -1,6 +1,6 @@
 [package]
 name = "lofi-anywhere"
-version = "1.2.0"
+version = "1.2.1"
 description = "Lightweight procedural lofi music companion for PC gamers"
 authors = ["RealAnxiousGit <slaughternicholas193@gmail.com>"]
 edition = "2021"

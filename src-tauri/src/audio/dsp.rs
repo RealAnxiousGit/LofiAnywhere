@@ -385,55 +385,65 @@ impl MasterDsp {
     }
 
     pub fn oscilloscope_snapshot_ms(&self, window_ms: f32) -> [f32; OSCILLOSCOPE_LEN] {
-        let win_samples = ((window_ms.clamp(15.0, 180.0) * 0.001) * self.sr).round() as usize;
-        let win_samples = win_samples.clamp(OSCILLOSCOPE_LEN, OSC_RAW_LEN / 2);
-        let base_start = (self.osc_pos + OSC_RAW_LEN - win_samples) % OSC_RAW_LEN;
-
-        // 3-sample smoothed rising zero-crossing trigger avoids vinyl crackle trigger jitter
-        let scan = (win_samples / 2).min((0.028 * self.sr) as usize);
-        let mut aligned_start = base_start;
-        for back in 1..scan {
-            let idx_curr = (base_start + OSC_RAW_LEN - back) % OSC_RAW_LEN;
-            let idx_prev = (idx_curr + OSC_RAW_LEN - 1) % OSC_RAW_LEN;
-            let idx_prev2 = (idx_curr + OSC_RAW_LEN - 2) % OSC_RAW_LEN;
-            let idx_next = (idx_curr + 1) % OSC_RAW_LEN;
-            let curr_s =
-                (self.osc_ring[idx_prev] + 2.0 * self.osc_ring[idx_curr] + self.osc_ring[idx_next])
-                    * 0.25;
-            let prev_s =
-                (self.osc_ring[idx_prev2] + 2.0 * self.osc_ring[idx_prev] + self.osc_ring[idx_curr])
-                    * 0.25;
-            if prev_s <= 0.0 && curr_s > 0.0 && (curr_s - prev_s) > 0.0015 {
-                aligned_start = idx_curr;
-                break;
-            }
-        }
-
-        let mut out = [0.0_f32; OSCILLOSCOPE_LEN];
-        let step = (win_samples - 1) as f32 / (OSCILLOSCOPE_LEN - 1) as f32;
-        let half_win = ((step * 0.55).round() as usize).clamp(1, 24);
-        let max_idx = (win_samples - 1) as isize;
-        let denom = half_win as f32 + 1.0;
-
-        for (i, slot) in out.iter_mut().enumerate() {
-            let center = (i as f32 * step).round() as isize;
-            let mut sum = 0.0_f32;
-            let mut weight_sum = 0.0_f32;
-            let hw = half_win as isize;
-            for off in -hw..=hw {
-                let rel = (center + off).clamp(0, max_idx) as usize;
-                let w = 1.0 - (off.unsigned_abs() as f32 / denom);
-                sum += self.osc_ring[(aligned_start + rel) % OSC_RAW_LEN] * w;
-                weight_sum += w;
-            }
-            *slot = if weight_sum > 0.0 {
-                sum / weight_sum
-            } else {
-                0.0
-            };
-        }
-        out
+        snapshot_oscilloscope_ring(&self.osc_ring, self.osc_pos, self.sr, window_ms)
     }
+}
+
+pub fn snapshot_oscilloscope_ring(
+    ring: &[f32],
+    osc_pos: usize,
+    sr: f32,
+    window_ms: f32,
+) -> [f32; OSCILLOSCOPE_LEN] {
+    let raw_len = ring.len();
+    if raw_len < OSCILLOSCOPE_LEN || sr <= 0.0 {
+        return [0.0_f32; OSCILLOSCOPE_LEN];
+    }
+    let osc_pos = osc_pos % raw_len;
+    let win_samples = ((window_ms.clamp(15.0, 180.0) * 0.001) * sr).round() as usize;
+    let win_samples = win_samples.clamp(OSCILLOSCOPE_LEN, raw_len / 2);
+    let base_start = (osc_pos + raw_len - win_samples) % raw_len;
+
+    // 3-sample smoothed rising zero-crossing trigger avoids vinyl crackle trigger jitter
+    let scan = (win_samples / 2).min((0.028 * sr) as usize);
+    let mut aligned_start = base_start;
+    for back in 1..scan {
+        let idx_curr = (base_start + raw_len - back) % raw_len;
+        let idx_prev = (idx_curr + raw_len - 1) % raw_len;
+        let idx_prev2 = (idx_curr + raw_len - 2) % raw_len;
+        let idx_next = (idx_curr + 1) % raw_len;
+        let curr_s = (ring[idx_prev] + 2.0 * ring[idx_curr] + ring[idx_next]) * 0.25;
+        let prev_s = (ring[idx_prev2] + 2.0 * ring[idx_prev] + ring[idx_curr]) * 0.25;
+        if prev_s <= 0.0 && curr_s > 0.0 && (curr_s - prev_s) > 0.0015 {
+            aligned_start = idx_curr;
+            break;
+        }
+    }
+
+    let mut out = [0.0_f32; OSCILLOSCOPE_LEN];
+    let step = (win_samples - 1) as f32 / (OSCILLOSCOPE_LEN - 1) as f32;
+    let half_win = ((step * 0.55).round() as usize).clamp(1, 24);
+    let max_idx = (win_samples - 1) as isize;
+    let denom = half_win as f32 + 1.0;
+
+    for (i, slot) in out.iter_mut().enumerate() {
+        let center = (i as f32 * step).round() as isize;
+        let mut sum = 0.0_f32;
+        let mut weight_sum = 0.0_f32;
+        let hw = half_win as isize;
+        for off in -hw..=hw {
+            let rel = (center + off).clamp(0, max_idx) as usize;
+            let w = 1.0 - (off.unsigned_abs() as f32 / denom);
+            sum += ring[(aligned_start + rel) % raw_len] * w;
+            weight_sum += w;
+        }
+        *slot = if weight_sum > 0.0 {
+            sum / weight_sum
+        } else {
+            0.0
+        };
+    }
+    out
 }
 
 #[inline]

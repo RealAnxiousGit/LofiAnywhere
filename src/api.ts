@@ -102,6 +102,7 @@ let previewState: InitialStatePayload = {
       particle_speed: 1.0,
       particle_direction: null,
       reactive: false,
+      use_desktop_audio: false,
     },
   },
   playback: {

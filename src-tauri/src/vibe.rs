@@ -57,6 +57,7 @@ pub fn destroy_vibe_window(app: &AppHandle) {
     let ctrl = app.state::<AppControlState>();
     ctrl.vibe_active.store(false, Ordering::Release);
     ctrl.screensaver_active.store(false, Ordering::Release);
+    app.state::<AudioHost>().sync_desktop_loopback(false);
     let overlay_open = ctrl.overlay_visible.load(Ordering::Acquire);
     crate::hotkeys::sync_screensaver_hotkeys(app, false, overlay_open);
     if let Some(win) = app.get_webview_window("vibe") {
@@ -378,6 +379,7 @@ pub fn toggle_vibe_mode(app: &AppHandle, enable: bool) -> Result<bool, String> {
     }
 
     ctrl.vibe_active.store(true, Ordering::Release);
+    app.state::<AudioHost>().sync_desktop_loopback(true);
     ctrl.screensaver_active.store(is_screensaver, Ordering::Release);
     let overlay_open = ctrl.overlay_visible.load(Ordering::Acquire);
     crate::hotkeys::sync_screensaver_hotkeys(app, is_screensaver, overlay_open);

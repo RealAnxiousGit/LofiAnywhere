@@ -152,31 +152,28 @@ function buildRibbonStrip(
   b: number,
   baseAlpha: number
 ): void {
-  // 2 vertices per point x 7 floats (x, y, r, g, b, a, edge [-1..+1])
+  // Keep x strictly monotonic per slice to prevent self-intersecting bowtie folds at steep curves
   let out = 0;
-  const invAspect = 1.0 / Math.max(0.25, aspect);
   for (let i = 0; i < count; i++) {
     const iPrev = i > 0 ? i - 1 : 0;
     const iNext = i + 1 < count ? i + 1 : count - 1;
-    // Compute tangent in isotropic screen space so ribbon thickness stays uniform on steep curves
-    const dxIso = (xs[iNext] - xs[iPrev]) * aspect;
+    const dxIso = Math.max(1e-5, (xs[iNext] - xs[iPrev]) * aspect);
     const dyIso = ys[iNext] - ys[iPrev];
-    const len = Math.hypot(dxIso, dyIso) || 1;
-    const nx = (-dyIso / len) * (halfWidthNdc * invAspect);
-    const ny = (dxIso / len) * halfWidthNdc;
+    const slope = dyIso / dxIso;
+    const halfY = halfWidthNdc * Math.min(2.6, Math.hypot(1.0, slope));
     const edgeFade = Math.pow(Math.sin((i / (count - 1)) * Math.PI), 0.35);
     const a = baseAlpha * (0.28 + 0.72 * edgeFade);
 
-    outVerts[out++] = xs[i] + nx;
-    outVerts[out++] = ys[i] + ny;
+    outVerts[out++] = xs[i];
+    outVerts[out++] = ys[i] + halfY;
     outVerts[out++] = r;
     outVerts[out++] = g;
     outVerts[out++] = b;
     outVerts[out++] = a;
     outVerts[out++] = 1.0;
 
-    outVerts[out++] = xs[i] - nx;
-    outVerts[out++] = ys[i] - ny;
+    outVerts[out++] = xs[i];
+    outVerts[out++] = ys[i] - halfY;
     outVerts[out++] = r;
     outVerts[out++] = g;
     outVerts[out++] = b;
@@ -318,7 +315,11 @@ const VibeCanvas: React.FC = () => {
     }
 
     let glProg: WebGLProgram | null = null;
-    let glBuf: WebGLBuffer | null = null;
+    let ptBloomBuf: WebGLBuffer | null = null;
+    let ptCoreBuf: WebGLBuffer | null = null;
+    let wideGlowBuf: WebGLBuffer | null = null;
+    let midGlowBuf: WebGLBuffer | null = null;
+    let coreBuf: WebGLBuffer | null = null;
     let posLoc = -1;
     let colLoc = -1;
     let edgeLoc = -1;
@@ -374,8 +375,18 @@ const VibeCanvas: React.FC = () => {
       gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
       gl.linkProgram(prog);
       if (gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        const allocDyn = (byteSize: number) => {
+          const b = gl!.createBuffer()!;
+          gl!.bindBuffer(gl!.ARRAY_BUFFER, b);
+          gl!.bufferData(gl!.ARRAY_BUFFER, byteSize, gl!.DYNAMIC_DRAW);
+          return b;
+        };
         glProg = prog;
-        glBuf = gl.createBuffer();
+        ptBloomBuf = allocDyn(ptVerts.byteLength);
+        ptCoreBuf = allocDyn(ptVerts.byteLength);
+        wideGlowBuf = allocDyn(ribbonVerts.byteLength);
+        midGlowBuf = allocDyn(ribbonVerts.byteLength);
+        coreBuf = allocDyn(ribbonVerts.byteLength);
         posLoc = gl.getAttribLocation(prog, "a_pos");
         colLoc = gl.getAttribLocation(prog, "a_col");
         edgeLoc = gl.getAttribLocation(prog, "a_edge");
@@ -396,16 +407,16 @@ const VibeCanvas: React.FC = () => {
 
       const capFps = state.max_fps > 0 ? state.max_fps : 0;
       const minIntervalMs = capFps > 0 ? 1000 / capFps : 0;
-      if (minIntervalMs > 0 && now - lastDraw < minIntervalMs - 0.5) {
+      if (minIntervalMs > 0 && now - lastDraw < minIntervalMs - 1.2) {
         requestAnimationFrame(tick);
         return;
       }
       lastDraw = now;
 
-      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
 
-      if (now - lastPoll > 14) {
+      if (now - lastPoll > 6.5) {
         lastPoll = now;
         if (isTauri()) {
           if (!pollInFlight) {
@@ -455,9 +466,11 @@ const VibeCanvas: React.FC = () => {
         canvas.height = Math.floor(h * dpr);
       }
 
+      // Framerate-independent exponential smoothing so 60Hz, 120Hz, and 144Hz+ stay identical
+      const waveAlpha = 1.0 - Math.exp(-dt * 22.0);
       for (let i = 0; i < RAW_POINTS; i++) {
         const target = state.is_playing ? (state.wave[i] ?? 0) : 0;
-        smoothWave[i] = smoothWave[i] * 0.68 + target * 0.32;
+        smoothWave[i] += (target - smoothWave[i]) * waveAlpha;
       }
       smoothAndSubdivideWave(smoothWave, tempWave, filteredWave, curveX, curveY);
 
@@ -465,12 +478,13 @@ const VibeCanvas: React.FC = () => {
       const targetEnergy = state.is_playing ? state.audio_energy : 0;
       const targetKick = state.is_playing ? state.kick_energy : 0;
       const targetPeak = state.is_playing ? Math.max(targetEnergy, targetKick * 1.15) : 0;
-      smoothEnergy = smoothEnergy * 0.80 + targetEnergy * 0.20;
-      smoothKick = smoothKick * 0.72 + targetKick * 0.28;
-      smoothPeak =
-        targetPeak > smoothPeak
-          ? smoothPeak * 0.45 + targetPeak * 0.55
-          : smoothPeak * 0.84 + targetPeak * 0.16;
+      const energyAlpha = 1.0 - Math.exp(-dt * 13.5);
+      const kickAlpha = 1.0 - Math.exp(-dt * 19.5);
+      const peakAlpha =
+        targetPeak > smoothPeak ? 1.0 - Math.exp(-dt * 45.0) : 1.0 - Math.exp(-dt * 10.5);
+      smoothEnergy += (targetEnergy - smoothEnergy) * energyAlpha;
+      smoothKick += (targetKick - smoothKick) * kickAlpha;
+      smoothPeak += (targetPeak - smoothPeak) * peakAlpha;
 
       const reactSpeed = state.reactive ? (0.85 + smoothEnergy * 1.9 + smoothKick * 2.4) : 1.0;
       const reactGlow = state.reactive ? (0.76 + smoothPeak * 0.52 + smoothKick * 0.58) : 1.0;
@@ -519,24 +533,26 @@ const VibeCanvas: React.FC = () => {
       const op = Math.max(0.15, Math.min(1.0, state.opacity));
       const isScreensaver = state.layer === "screensaver";
 
-      if (gl && glProg && glBuf) {
+      if (gl && glProg && ptBloomBuf && ptCoreBuf && wideGlowBuf && midGlowBuf && coreBuf) {
         gl.viewport(0, 0, canvas.width, canvas.height);
         gl.clearColor(0, 0, 0, isScreensaver ? 1 : 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.useProgram(glProg);
-        gl.bindBuffer(gl.ARRAY_BUFFER, glBuf);
         gl.enableVertexAttribArray(posLoc);
         gl.enableVertexAttribArray(colLoc);
         if (edgeLoc >= 0) {
           gl.enableVertexAttribArray(edgeLoc);
         }
 
-        const bindAttribs = () => {
+        const drawFromVbo = (buf: WebGLBuffer, data: Float32Array, drawMode: number, vertCount: number) => {
+          gl!.bindBuffer(gl!.ARRAY_BUFFER, buf);
+          gl!.bufferSubData(gl!.ARRAY_BUFFER, 0, data);
           gl!.vertexAttribPointer(posLoc, 2, gl!.FLOAT, false, VERTEX_STRIDE_BYTES, 0);
           gl!.vertexAttribPointer(colLoc, 4, gl!.FLOAT, false, VERTEX_STRIDE_BYTES, 8);
           if (edgeLoc >= 0) {
             gl!.vertexAttribPointer(edgeLoc, 1, gl!.FLOAT, false, VERTEX_STRIDE_BYTES, 24);
           }
+          gl!.drawArrays(drawMode, 0, vertCount);
         };
 
         // Pass 1: Wide-spread particles FIRST (background layer so oscilloscope keeps pure hue)
@@ -566,9 +582,7 @@ const VibeCanvas: React.FC = () => {
             ptVerts[bOut++] = 0.0;
           }
           gl.uniform1f(ptSizeLoc, 15.0 * dpr * ptScale * (1.8 + effectiveBloom * 1.4));
-          gl.bufferData(gl.ARRAY_BUFFER, ptVerts, gl.DYNAMIC_DRAW);
-          bindAttribs();
-          gl.drawArrays(gl.POINTS, 0, particles.length);
+          drawFromVbo(ptBloomBuf, ptVerts, gl.POINTS, particles.length);
         }
 
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -591,9 +605,7 @@ const VibeCanvas: React.FC = () => {
           ptVerts[pOut++] = 0.0;
         }
         gl.uniform1f(ptSizeLoc, 15.0 * dpr * ptScale);
-        gl.bufferData(gl.ARRAY_BUFFER, ptVerts, gl.DYNAMIC_DRAW);
-        bindAttribs();
-        gl.drawArrays(gl.POINTS, 0, particles.length);
+        drawFromVbo(ptCoreBuf, ptVerts, gl.POINTS, particles.length);
 
         // Pass 2: Full-width edge-to-edge smoothed oscilloscope ON TOP
         const aspect = w / Math.max(1, h);
@@ -624,9 +636,7 @@ const VibeCanvas: React.FC = () => {
             nsb,
             Math.min(0.58, op * 0.20 * effectiveBloom)
           );
-          gl.bufferData(gl.ARRAY_BUFFER, ribbonVerts, gl.DYNAMIC_DRAW);
-          bindAttribs();
-          gl.drawArrays(gl.TRIANGLE_STRIP, 0, ribbonVertCount);
+          drawFromVbo(wideGlowBuf, ribbonVerts, gl.TRIANGLE_STRIP, ribbonVertCount);
 
           buildRibbonStrip(
             ribbonVerts,
@@ -640,9 +650,7 @@ const VibeCanvas: React.FC = () => {
             nsb,
             Math.min(0.80, op * 0.34 * effectiveBloom)
           );
-          gl.bufferData(gl.ARRAY_BUFFER, ribbonVerts, gl.DYNAMIC_DRAW);
-          bindAttribs();
-          gl.drawArrays(gl.TRIANGLE_STRIP, 0, ribbonVertCount);
+          drawFromVbo(midGlowBuf, ribbonVerts, gl.TRIANGLE_STRIP, ribbonVertCount);
         }
 
         // Feathered antialiased core waveform ribbon
@@ -660,9 +668,7 @@ const VibeCanvas: React.FC = () => {
           coreB,
           op * 0.94
         );
-        gl.bufferData(gl.ARRAY_BUFFER, ribbonVerts, gl.DYNAMIC_DRAW);
-        bindAttribs();
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, ribbonVertCount);
+        drawFromVbo(coreBuf, ribbonVerts, gl.TRIANGLE_STRIP, ribbonVertCount);
       } else if (ctx2d) {
         ctx2d.save();
         ctx2d.scale(dpr, dpr);
@@ -734,6 +740,14 @@ const VibeCanvas: React.FC = () => {
       canvas.removeEventListener("mousedown", onMouseDown);
       canvas.removeEventListener("contextmenu", onContextMenu);
       window.removeEventListener("keydown", onKeyDown);
+      if (gl) {
+        if (ptBloomBuf) gl.deleteBuffer(ptBloomBuf);
+        if (ptCoreBuf) gl.deleteBuffer(ptCoreBuf);
+        if (wideGlowBuf) gl.deleteBuffer(wideGlowBuf);
+        if (midGlowBuf) gl.deleteBuffer(midGlowBuf);
+        if (coreBuf) gl.deleteBuffer(coreBuf);
+        if (glProg) gl.deleteProgram(glProg);
+      }
     };
   }, []);
 

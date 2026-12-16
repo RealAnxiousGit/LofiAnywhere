@@ -67,6 +67,7 @@ export interface VibeModeConfig {
   particle_speed: number;
   particle_direction: number | null;
   reactive: boolean;
+  use_desktop_audio: boolean;
 }
 
 export interface AppConfig {

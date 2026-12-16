@@ -4,6 +4,7 @@ pub mod dsp;
 pub mod dsp_primitives;
 pub mod engine;
 pub mod history;
+pub mod loopback;
 pub mod output;
 pub mod radio;
 pub mod recorder;
@@ -16,6 +17,7 @@ use cpal::traits::{DeviceTrait, HostTrait};
 use crossbeam_channel::{bounded, unbounded, Sender};
 use dsp::{OSCILLOSCOPE_LEN, VISUALIZER_BINS};
 use engine::{AudioEngine, KeyEventMsg, PlaybackSnapshot};
+use loopback::{DesktopAudioManager, LoopbackBuffer};
 use output::{enumerate_output_devices, AudioDeviceList, AudioEngineStatus, OutputManager};
 use parking_lot::Mutex;
 use recorder::ActiveRecording;
@@ -26,6 +28,7 @@ use std::time::{Duration, Instant};
 
 enum OutputCmd {
     Rebuild(AudioOutputConfig, Sender<Result<AudioEngineStatus, String>>),
+    SyncLoopback,
 }
 
 pub struct AudioHost {
@@ -35,6 +38,8 @@ pub struct AudioHost {
     pub key_tx: Sender<KeyEventMsg>,
     pub typing_enabled: Arc<AtomicBool>,
     pub recording: Arc<Mutex<Option<ActiveRecording>>>,
+    pub loopback_buf: Arc<LoopbackBuffer>,
+    pub loopback_vibe_active: Arc<AtomicBool>,
     device_changed_cb: Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>>,
     out_tx: Sender<OutputCmd>,
 }
@@ -53,16 +58,21 @@ impl AudioHost {
             Arc::new(Mutex::new(None));
 
         let (out_tx, out_rx) = unbounded::<OutputCmd>();
+        let loopback_buf = Arc::new(LoopbackBuffer::new());
+        let loopback_vibe_active = Arc::new(AtomicBool::new(false));
 
         let eng_thread = Arc::clone(&engine);
         let status_thread = Arc::clone(&status);
         let cfg_thread = Arc::clone(&config);
         let flag_thread = Arc::clone(&stream_error_flag);
         let cb_thread = Arc::clone(&device_changed_cb);
+        let lb_buf_thread = Arc::clone(&loopback_buf);
+        let lb_vibe_thread = Arc::clone(&loopback_vibe_active);
         let initial_out = cfg.audio_output.clone();
 
         thread::spawn(move || {
             let mut out_mgr = OutputManager::new();
+            let mut loopback_mgr = DesktopAudioManager::new();
             if let Ok(st) = out_mgr.build_stream(
                 Arc::clone(&eng_thread),
                 &initial_out,
@@ -76,6 +86,17 @@ impl AudioHost {
             let mut last_default_check = Instant::now();
 
             loop {
+                let sync_lb_now = |mgr: &mut DesktopAudioManager| {
+                    let (lb_enabled, dev_name) = {
+                        let c = cfg_thread.lock();
+                        (
+                            c.vibe.use_desktop_audio && lb_vibe_thread.load(Ordering::Acquire),
+                            c.audio_output.device_name.clone(),
+                        )
+                    };
+                    mgr.poll_error_and_resync(lb_enabled, dev_name.as_deref(), &lb_buf_thread);
+                };
+
                 if let Ok(cmd) = out_rx.recv_timeout(Duration::from_millis(300)) {
                     match cmd {
                         OutputCmd::Rebuild(new_out, reply) => {
@@ -85,9 +106,15 @@ impl AudioHost {
                                 Arc::clone(&flag_thread),
                             );
                             *status_thread.lock() = out_mgr.status.clone();
+                            sync_lb_now(&mut loopback_mgr);
                             let _ = reply.send(res);
                         }
+                        OutputCmd::SyncLoopback => {
+                            sync_lb_now(&mut loopback_mgr);
+                        }
                     }
+                } else {
+                    sync_lb_now(&mut loopback_mgr);
                 }
 
                 // Recover automatically if selected audio interface or headset disconnects.
@@ -104,6 +131,7 @@ impl AudioHost {
                             Arc::clone(&flag_thread),
                         );
                         *status_thread.lock() = out_mgr.status.clone();
+                        sync_lb_now(&mut loopback_mgr);
                         if let Some(ref cb) = *cb_thread.lock() {
                             cb();
                         }
@@ -126,6 +154,7 @@ impl AudioHost {
                                     Arc::clone(&flag_thread),
                                 ) {
                                     *status_thread.lock() = st;
+                                    sync_lb_now(&mut loopback_mgr);
                                     if let Some(ref cb) = *cb_thread.lock() {
                                         cb();
                                     }
@@ -144,6 +173,8 @@ impl AudioHost {
             key_tx,
             typing_enabled,
             recording,
+            loopback_buf,
+            loopback_vibe_active,
             device_changed_cb,
             out_tx,
         }
@@ -170,6 +201,21 @@ impl AudioHost {
 
     pub fn vibe_energy(&self) -> (f32, f32) {
         self.engine.lock().vibe_energy()
+    }
+
+    pub fn desktop_oscilloscope_frame_ms(&self, window_ms: f32) -> [f32; OSCILLOSCOPE_LEN] {
+        self.loopback_buf
+            .oscilloscope_snapshot_ms(window_ms, crate::window::monotonic_ms_now())
+    }
+
+    pub fn desktop_vibe_energy(&self) -> (f32, f32) {
+        self.loopback_buf
+            .vibe_energy(crate::window::monotonic_ms_now())
+    }
+
+    pub fn sync_desktop_loopback(&self, vibe_active: bool) {
+        self.loopback_vibe_active.store(vibe_active, Ordering::Release);
+        let _ = self.out_tx.send(OutputCmd::SyncLoopback);
     }
 
     pub fn set_comm_attenuation(&self, ducked: bool, target_gain: f32) {
