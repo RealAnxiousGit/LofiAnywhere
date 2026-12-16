@@ -1,0 +1,16 @@
+# Dependencies & Frontend Build
+node_modules/
+dist/
+
+# Rust & Tauri Build Artifacts
+src-tauri/target/
+dist-release/
+
+# Graphify Scratch Sidecars
+graphify-out/.graphify_*
+graphify-out/cache/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.tmp

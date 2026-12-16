@@ -1,0 +1,235 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct StemConfig {
+    pub enabled: bool,
+    pub volume: f32,
+}
+
+impl Default for StemConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            volume: 0.75,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct StemsConfig {
+    pub piano: StemConfig,
+    pub bass: StemConfig,
+    pub guitar: StemConfig,
+    pub drums: StemConfig,
+    pub vinyl: StemConfig,
+    pub rain: StemConfig,
+}
+
+impl Default for StemsConfig {
+    fn default() -> Self {
+        Self {
+            piano: StemConfig { enabled: true, volume: 0.78 },
+            bass: StemConfig { enabled: true, volume: 0.76 },
+            guitar: StemConfig { enabled: true, volume: 0.56 },
+            drums: StemConfig { enabled: true, volume: 0.74 },
+            vinyl: StemConfig { enabled: true, volume: 0.34 },
+            rain: StemConfig { enabled: true, volume: 0.22 },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CustomProgressionConfig {
+    pub root: String,
+    pub mode: String,
+    pub chords: Vec<String>,
+}
+
+impl Default for CustomProgressionConfig {
+    fn default() -> Self {
+        Self {
+            root: "D".to_string(),
+            mode: "minor".to_string(),
+            chords: vec![
+                "ii9".to_string(),
+                "V13".to_string(),
+                "Imaj9".to_string(),
+                "vi9".to_string(),
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AudioOutputConfig {
+    pub device_name: Option<String>,
+    pub channel_pair: usize,
+    pub sample_rate: Option<u32>,
+    pub buffer_size: Option<u32>,
+    pub mono_audio: bool,
+    pub basic_limiter: bool,
+    pub stereo_width: f32,
+    pub output_trim_db: f32,
+    pub auto_fallback: bool,
+}
+
+impl Default for AudioOutputConfig {
+    fn default() -> Self {
+        Self {
+            device_name: None,
+            channel_pair: 0,
+            sample_rate: None,
+            buffer_size: None,
+            mono_audio: false,
+            basic_limiter: true,
+            stereo_width: 1.0,
+            output_trim_db: 0.0,
+            auto_fallback: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct KeybindsConfig {
+    pub toggle_overlay: Option<String>,
+    pub play_pause: Option<String>,
+    pub rewind: Option<String>,
+    pub next_track: Option<String>,
+    pub quick_duck: Option<String>,
+    pub mute: Option<String>,
+    pub lock_vibe: Option<String>,
+}
+
+impl Default for KeybindsConfig {
+    fn default() -> Self {
+        Self {
+            toggle_overlay: Some("Shift+Home".to_string()),
+            play_pause: None,
+            rewind: None,
+            next_track: None,
+            quick_duck: None,
+            mute: None,
+            lock_vibe: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AppConfig {
+    pub theme: String,
+    pub pin_window: bool,
+    pub webview_unload_secs: u64,
+    pub lock_vibe: bool,
+    pub mood: String,
+    pub bpm: f32,
+    pub swing: f32,
+    pub master_volume: f32,
+    pub duck_level: f32,
+    pub stems: StemsConfig,
+    pub eq_preset: String,
+    pub eq_bands: [f32; 5],
+    pub tape_wobble: f32,
+    pub warmth: f32,
+    pub master_lpf_hz: f32,
+    pub custom_progression: CustomProgressionConfig,
+    pub audio_output: AudioOutputConfig,
+    pub keybinds: KeybindsConfig,
+    pub session_timer_mins: u32,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            theme: "amber".to_string(),
+            pin_window: false,
+            webview_unload_secs: 15,
+            lock_vibe: false,
+            mood: "jazzy".to_string(),
+            bpm: 76.0,
+            swing: 0.58,
+            master_volume: 0.78,
+            duck_level: 0.20,
+            stems: StemsConfig::default(),
+            eq_preset: "flat".to_string(),
+            eq_bands: [0.0; 5],
+            tape_wobble: 0.22,
+            warmth: 0.28,
+            master_lpf_hz: 9000.0,
+            custom_progression: CustomProgressionConfig::default(),
+            audio_output: AudioOutputConfig::default(),
+            keybinds: KeybindsConfig::default(),
+            session_timer_mins: 25,
+        }
+    }
+}
+
+pub fn config_file_path() -> PathBuf {
+    let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+    base.join("LofiAnywhere").join("settings.json")
+}
+
+pub fn load_config() -> AppConfig {
+    let path = config_file_path();
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return AppConfig::default();
+    };
+    serde_json::from_str::<AppConfig>(&raw).unwrap_or_default()
+}
+
+pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
+    let path = config_file_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create AppData folder: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(cfg)
+        .map_err(|e| format!("Failed to serialize settings: {e}"))?;
+    let tmp_path = path.with_extension("json.tmp");
+    fs::write(&tmp_path, json).map_err(|e| format!("Failed to write settings temp file: {e}"))?;
+    fs::rename(&tmp_path, &path).map_err(|e| format!("Failed to commit settings file: {e}"))?;
+    Ok(())
+}
+
+pub fn eq_preset_bands(preset: &str) -> [f32; 5] {
+    match preset {
+        "bass_boost" => [4.5, 1.5, -0.5, 0.0, 0.5],
+        "late_night" => [2.0, 1.0, -1.5, -4.5, -7.0],
+        "background_focus" => [1.5, 0.5, -5.0, -3.5, -1.5],
+        _ => [0.0, 0.0, 0.0, 0.0, 0.0],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_matches_requirements() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.keybinds.toggle_overlay.as_deref(), Some("Shift+Home"));
+        assert!(cfg.keybinds.play_pause.is_none());
+        assert!(cfg.keybinds.rewind.is_none());
+        assert!(cfg.keybinds.next_track.is_none());
+        assert!(cfg.keybinds.quick_duck.is_none());
+        assert!(cfg.keybinds.mute.is_none());
+        assert!(cfg.keybinds.lock_vibe.is_none());
+        assert!(!cfg.audio_output.mono_audio);
+        assert!(cfg.audio_output.basic_limiter);
+        assert!(cfg.audio_output.device_name.is_none());
+    }
+
+    #[test]
+    fn config_path_lives_in_appdata() {
+        let path = config_file_path();
+        let text = path.to_string_lossy().to_lowercase();
+        assert!(text.contains("lofianywhere"));
+        assert!(text.ends_with("settings.json"));
+    }
+}

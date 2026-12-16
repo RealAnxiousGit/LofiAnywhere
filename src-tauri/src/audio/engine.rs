@@ -1,0 +1,261 @@
+use super::ambience::AmbienceGen;
+use super::dsp::{MasterDsp, VISUALIZER_BINS};
+use super::history::TrackSpec;
+use super::radio::build_track_spec;
+use super::sequencer::Sequencer;
+use super::theory::{encode_vibe_seed, VibeSeed};
+use super::voices::{DrumKit, GuitarBank, LofiBass, RhodesBank};
+use crate::config::AppConfig;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlaybackSnapshot {
+    pub is_playing: bool,
+    pub is_ducked: bool,
+    pub is_muted: bool,
+    pub lock_vibe: bool,
+    pub mood: String,
+    pub key_label: String,
+    pub bpm: f32,
+    pub swing: f32,
+    pub current_chord: String,
+    pub next_chord: String,
+    pub track_number: u32,
+    pub bar_index: u32,
+    pub total_bars: u32,
+    pub phase: String,
+    pub vibe_seed: String,
+    pub rewind_depth: usize,
+}
+
+/// Complete self-contained procedural audio engine rendered on the real-time audio thread.
+pub struct AudioEngine {
+    sr: f32,
+    piano: RhodesBank,
+    bass: LofiBass,
+    guitar: GuitarBank,
+    drums: DrumKit,
+    ambience: AmbienceGen,
+    pub dsp: MasterDsp,
+    pub seq: Sequencer,
+    pub cfg: AppConfig,
+    pub is_ducked: bool,
+    pub is_muted: bool,
+    sample_counter: usize,
+    bridge_lpf_target: f32,
+}
+
+impl AudioEngine {
+    pub fn new(sr: f32, cfg: AppConfig) -> Self {
+        let piano = RhodesBank::new(sr);
+        let bass = LofiBass::new(sr);
+        let guitar = GuitarBank::new(sr);
+        let drums = DrumKit::new(sr);
+        let ambience = AmbienceGen::new(sr);
+        let dsp = MasterDsp::new(sr, &cfg);
+        let seq = Sequencer::new(sr, &cfg);
+        Self {
+            sr,
+            piano,
+            bass,
+            guitar,
+            drums,
+            ambience,
+            dsp,
+            seq,
+            cfg,
+            is_ducked: false,
+            is_muted: false,
+            sample_counter: 0,
+            bridge_lpf_target: 18000.0,
+        }
+    }
+
+    pub fn set_sample_rate(&mut self, sr: f32) {
+        if (self.sr - sr).abs() < 1.0 {
+            return;
+        }
+        self.sr = sr;
+        self.piano.set_sample_rate(sr);
+        self.bass.set_sample_rate(sr);
+        self.guitar.set_sample_rate(sr);
+        self.drums.set_sample_rate(sr);
+        self.ambience.set_sample_rate(sr);
+        self.dsp.set_sample_rate(sr);
+        self.seq.set_sample_rate(sr);
+    }
+
+    pub fn sync_config(&mut self, cfg: AppConfig) {
+        self.seq.lock_vibe = cfg.lock_vibe;
+        self.seq.track.bpm = cfg.bpm;
+        self.seq.track.swing = cfg.swing;
+        self.dsp.apply_config(&cfg, self.is_ducked, self.is_muted);
+        self.cfg = cfg;
+    }
+
+    pub fn toggle_play(&mut self) -> bool {
+        self.seq.is_playing = !self.seq.is_playing;
+        self.dsp.set_playing(self.seq.is_playing);
+        self.seq.is_playing
+    }
+
+    pub fn set_playing(&mut self, playing: bool) {
+        self.seq.is_playing = playing;
+        self.dsp.set_playing(playing);
+    }
+
+    pub fn toggle_duck(&mut self) -> bool {
+        self.is_ducked = !self.is_ducked;
+        self.dsp.apply_config(&self.cfg, self.is_ducked, self.is_muted);
+        self.is_ducked
+    }
+
+    pub fn toggle_mute(&mut self) -> bool {
+        self.is_muted = !self.is_muted;
+        self.dsp.apply_config(&self.cfg, self.is_ducked, self.is_muted);
+        self.is_muted
+    }
+
+    pub fn next_track(&mut self, custom_track: Option<TrackSpec>) {
+        self.seq.request_next_track(custom_track);
+    }
+
+    pub fn switch_mood(&mut self, mood: &str) {
+        self.cfg.mood = mood.to_string();
+        let next_seed = self.seq.track.seed.wrapping_add(31337);
+        let preview = build_track_spec(self.seq.track.track_number + 1, next_seed, &self.cfg, None, None);
+        self.seq.request_next_track(Some(preview));
+    }
+
+    pub fn rewind(&mut self) -> bool {
+        self.seq.rewind_16_bars()
+    }
+
+    pub fn snapshot(&self) -> PlaybackSnapshot {
+        let t = &self.seq.track;
+        let key_label = if t.mode.eq_ignore_ascii_case("minor") {
+            format!("{}m", t.key_root)
+        } else {
+            format!("{} {}", t.key_root, t.mode)
+        };
+        let romans: Vec<String> = t.chords.iter().map(|c| c.roman.clone()).collect();
+        let vibe_seed = encode_vibe_seed(&VibeSeed {
+            key_root: t.key_root.clone(),
+            mode: t.mode.clone(),
+            mood: t.mood.clone(),
+            chords: romans,
+            bpm: t.bpm,
+            swing: t.swing,
+            eq_preset: self.cfg.eq_preset.clone(),
+            seed: t.seed,
+        });
+
+        PlaybackSnapshot {
+            is_playing: self.seq.is_playing,
+            is_ducked: self.is_ducked,
+            is_muted: self.is_muted,
+            lock_vibe: self.seq.lock_vibe,
+            mood: t.mood.clone(),
+            key_label,
+            bpm: t.bpm,
+            swing: t.swing,
+            current_chord: self.seq.current_chord_symbol().to_string(),
+            next_chord: self.seq.next_chord_symbol().to_string(),
+            track_number: t.track_number,
+            bar_index: self.seq.bar_index + 1,
+            total_bars: t.total_bars,
+            phase: self.seq.current_phase().as_str().to_string(),
+            vibe_seed,
+            rewind_depth: self.seq.history.len(),
+        }
+    }
+
+    pub fn visualizer_frame(&self) -> [f32; VISUALIZER_BINS] {
+        self.dsp.visualizer_snapshot()
+    }
+
+    #[inline]
+    pub fn render_stereo_frame(&mut self) -> (f32, f32) {
+        self.seq.tick_sample(
+            &self.cfg,
+            &mut self.piano,
+            &mut self.bass,
+            &mut self.guitar,
+            &mut self.drums,
+            &mut self.bridge_lpf_target,
+        );
+        self.dsp.set_bridge_lpf_target(self.bridge_lpf_target);
+
+        let piano = if self.cfg.stems.piano.enabled || self.dsp.piano_gain.current() > 0.001 {
+            self.piano.next_sample()
+        } else {
+            (0.0, 0.0)
+        };
+        let bass = if self.cfg.stems.bass.enabled || self.dsp.bass_gain.current() > 0.001 {
+            self.bass.next_sample()
+        } else {
+            (0.0, 0.0)
+        };
+        let guitar = if self.cfg.stems.guitar.enabled || self.dsp.guitar_gain.current() > 0.001 {
+            self.guitar.next_sample()
+        } else {
+            (0.0, 0.0)
+        };
+        let (dl, dr, kick_sc) =
+            if self.cfg.stems.drums.enabled || self.dsp.drums_gain.current() > 0.001 {
+                self.drums.next_sample()
+            } else {
+                (0.0, 0.0, 0.0)
+            };
+
+        let need_vinyl = self.cfg.stems.vinyl.enabled || self.dsp.vinyl_gain.current() > 0.001;
+        let need_rain = self.cfg.stems.rain.enabled || self.dsp.rain_gain.current() > 0.001;
+        let (vinyl, rain) = if self.seq.is_playing || self.dsp.play_gain.current() > 0.001 {
+            self.ambience.next_sample(need_vinyl, need_rain)
+        } else {
+            ((0.0, 0.0), (0.0, 0.0))
+        };
+
+        let out = self.dsp.process_frame(
+            piano,
+            bass,
+            guitar,
+            (dl, dr),
+            kick_sc,
+            vinyl,
+            rain,
+            self.sample_counter,
+        );
+        self.sample_counter = self.sample_counter.wrapping_add(1);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_five_seconds_finite_audio_with_clean_auto_mix_bridge() {
+        let cfg = AppConfig::default();
+        let mut eng = AudioEngine::new(48000.0, cfg);
+        let mut peak = 0.0_f32;
+        let mut non_zero = 0usize;
+
+        for i in 0..(48000 * 5) {
+            if i == 48000 * 2 {
+                eng.next_track(None);
+            }
+            let (l, r) = eng.render_stereo_frame();
+            assert!(l.is_finite() && r.is_finite(), "Non-finite sample at {i}");
+            let m = l.abs().max(r.abs());
+            peak = peak.max(m);
+            if m > 0.001 {
+                non_zero += 1;
+            }
+        }
+
+        assert!(non_zero > 50000, "Rendered audio was unexpectedly silent ({non_zero} active samples)");
+        assert!(peak <= 0.99, "Basic limiter allowed clipping peak {peak}");
+    }
+}

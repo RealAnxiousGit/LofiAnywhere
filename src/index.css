@@ -1,0 +1,199 @@
+@import "@fontsource/plus-jakarta-sans/400.css";
+@import "@fontsource/plus-jakarta-sans/500.css";
+@import "@fontsource/plus-jakarta-sans/600.css";
+@import "@fontsource/plus-jakarta-sans/700.css";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+@import "tailwindcss";
+
+:root,
+[data-theme="amber"] {
+  --bg: #111214;
+  --surface: #1C1E23;
+  --raised: #252830;
+  --border: #353944;
+  --text: #F0ECE4;
+  --muted: #A6A39D;
+  --accent: #E89D48;
+  --on-accent: #111214;
+  --danger: #F2726D;
+}
+
+[data-theme="vermilion"] {
+  --bg: #131012;
+  --surface: #201A1D;
+  --raised: #2A2226;
+  --border: #3D3137;
+  --text: #F0ECE4;
+  --muted: #AEA4A8;
+  --accent: #F2635F;
+  --on-accent: #131012;
+  --danger: #FF8782;
+}
+
+[data-theme="emerald"] {
+  --bg: #0E1311;
+  --surface: #17211D;
+  --raised: #202E28;
+  --border: #30423A;
+  --text: #F0ECE4;
+  --muted: #A2ADA7;
+  --accent: #34D399;
+  --on-accent: #0E1311;
+  --danger: #F2726D;
+}
+
+[data-theme="cobalt"] {
+  --bg: #0F1218;
+  --surface: #191E29;
+  --raised: #222938;
+  --border: #333D52;
+  --text: #F0ECE4;
+  --muted: #A3AAB8;
+  --accent: #5B9BFF;
+  --on-accent: #0F1218;
+  --danger: #F2726D;
+}
+
+[data-theme="violet"] {
+  --bg: #121017;
+  --surface: #1D1926;
+  --raised: #272233;
+  --border: #3A334A;
+  --text: #F0ECE4;
+  --muted: #AAA4B5;
+  --accent: #B482FF;
+  --on-accent: #121017;
+  --danger: #F2726D;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    color: var(--text);
+    font-family: "Plus Jakarta Sans", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+    overflow: hidden;
+  }
+
+  button,
+  select,
+  summary,
+  input[type="range"],
+  input[type="checkbox"],
+  label[for],
+  [role="tab"],
+  [role="switch"],
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled,
+  input:disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
+    opacity: 0.48;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+.font-mono-readout {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Smooth overlay enter/exit and in-UI panel transitions */
+.deck-shell {
+  background-color: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.62);
+  transform-origin: center center;
+  transition:
+    opacity 135ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 135ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease,
+    border-color 180ms ease;
+}
+
+.deck-shell[data-motion="open"] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.deck-shell[data-motion="closing"] {
+  opacity: 0;
+  transform: translateY(6px) scale(0.985);
+  transition-duration: 110ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 1, 1);
+}
+
+.tab-panel-enter {
+  animation: tabReveal 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes tabReveal {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Tactile hardware sliders */
+input[type="range"].lofi-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--raised);
+  border: 1px solid var(--border);
+}
+
+input[type="range"].lofi-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--accent);
+  border: 1.5px solid var(--on-accent);
+}
+
+/* Subtle custom scrollbar inside scrollable sections */
+.deck-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.deck-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.deck-scroll::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .deck-shell,
+  .tab-panel-enter {
+    animation: none !important;
+    transition: none !important;
+  }
+}
