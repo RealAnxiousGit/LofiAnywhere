@@ -2019,7 +2019,7 @@ dependencies = [
 
 [[package]]
 name = "lofi-anywhere"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "cpal",

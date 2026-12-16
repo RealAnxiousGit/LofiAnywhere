@@ -6,7 +6,8 @@ use std::thread;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
-    KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
+    WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 struct HookState {
@@ -67,6 +68,6 @@ pub fn start_keyboard_listener(tx: Sender<KeyEventMsg>, enabled: Arc<AtomicBool>
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        drop(hook);
+        let _ = UnhookWindowsHookEx(hook);
     });
 }

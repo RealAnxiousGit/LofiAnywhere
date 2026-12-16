@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -243,8 +244,10 @@ pub fn load_config() -> AppConfig {
     serde_json::from_str::<AppConfig>(&raw).unwrap_or_default()
 }
 
-pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
-    let path = config_file_path();
+pub fn save_config_to_path(cfg: &AppConfig, path: &Path) -> Result<(), String> {
+    static SAVE_LOCK: OnceLock<parking_lot::Mutex<()>> = OnceLock::new();
+    let _guard = SAVE_LOCK.get_or_init(|| parking_lot::Mutex::new(())).lock();
+
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed to create AppData folder: {e}"))?;
     }
@@ -252,8 +255,12 @@ pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
         .map_err(|e| format!("Failed to serialize settings: {e}"))?;
     let tmp_path = path.with_extension("json.tmp");
     fs::write(&tmp_path, json).map_err(|e| format!("Failed to write settings temp file: {e}"))?;
-    fs::rename(&tmp_path, &path).map_err(|e| format!("Failed to commit settings file: {e}"))?;
+    fs::rename(&tmp_path, path).map_err(|e| format!("Failed to commit settings file: {e}"))?;
     Ok(())
+}
+
+pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
+    save_config_to_path(cfg, &config_file_path())
 }
 
 pub fn eq_preset_bands(preset: &str) -> [f32; 5] {
@@ -309,5 +316,25 @@ mod tests {
         let mut c = a.clone();
         c.device_name = Some("Headphones".to_string());
         assert!(needs_stream_rebuild(&a, &c));
+    }
+
+    #[test]
+    fn concurrent_save_config_is_race_free() {
+        let test_path = std::env::temp_dir().join("lofianywhere_concurrent_cfg_test.json");
+        let _ = fs::remove_file(&test_path);
+        std::thread::scope(|s| {
+            for i in 0..16 {
+                let p = &test_path;
+                s.spawn(move || {
+                    let mut cfg = AppConfig::default();
+                    cfg.bpm = 70.0 + i as f32;
+                    save_config_to_path(&cfg, p).expect("Concurrent save should succeed cleanly");
+                });
+            }
+        });
+        let raw = fs::read_to_string(&test_path).expect("Saved config must be readable");
+        let parsed: AppConfig = serde_json::from_str(&raw).expect("Saved config must be valid JSON");
+        assert!(parsed.bpm >= 70.0 && parsed.bpm <= 85.0);
+        let _ = fs::remove_file(&test_path);
     }
 }

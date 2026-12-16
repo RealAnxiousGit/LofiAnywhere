@@ -1,6 +1,8 @@
 use crate::audio::AudioHost;
 use crate::window::AppControlState;
 use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -67,7 +69,8 @@ pub fn toggle_vibe_mode(app: &AppHandle, enable: bool) -> Result<bool, String> {
         (0.0, 0.0, 1920.0, 1080.0)
     };
 
-    let mut builder = WebviewWindowBuilder::new(app, "vibe", WebviewUrl::App("vibe.html".into()))
+    let url = WebviewUrl::App(format!("vibe.html?hw={}", if cfg.vibe.hw_accel { 1 } else { 0 }).into());
+    let mut builder = WebviewWindowBuilder::new(app, "vibe", url)
         .title("LofiAnywhere Vibe Mode")
         .position(x, y)
         .inner_size(w, h)
@@ -104,7 +107,18 @@ pub fn refresh_vibe_window(app: &AppHandle, recreate_if_hw_changed: bool) {
         if let Some(win) = app.get_webview_window("vibe") {
             let _ = win.close();
         }
-        let _ = toggle_vibe_mode(app, true);
+        let app_clone = app.clone();
+        thread::spawn(move || {
+            for _ in 0..24 {
+                if app_clone.get_webview_window("vibe").is_none() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            if app_clone.state::<AppControlState>().vibe_active.load(Ordering::Acquire) {
+                let _ = toggle_vibe_mode(&app_clone, true);
+            }
+        });
         return;
     }
     let layer = app.state::<AudioHost>().config.lock().vibe.layer.clone();

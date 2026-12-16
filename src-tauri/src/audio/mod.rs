@@ -35,6 +35,7 @@ pub struct AudioHost {
     pub key_tx: Sender<KeyEventMsg>,
     pub typing_enabled: Arc<AtomicBool>,
     pub recording: Arc<Mutex<Option<ActiveRecording>>>,
+    device_changed_cb: Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>>,
     out_tx: Sender<OutputCmd>,
 }
 
@@ -48,6 +49,8 @@ impl AudioHost {
         let stream_error_flag = Arc::new(AtomicBool::new(false));
         let config = Arc::new(Mutex::new(cfg.clone()));
         let recording = Arc::new(Mutex::new(None));
+        let device_changed_cb: Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>> =
+            Arc::new(Mutex::new(None));
 
         let (out_tx, out_rx) = unbounded::<OutputCmd>();
 
@@ -55,6 +58,7 @@ impl AudioHost {
         let status_thread = Arc::clone(&status);
         let cfg_thread = Arc::clone(&config);
         let flag_thread = Arc::clone(&stream_error_flag);
+        let cb_thread = Arc::clone(&device_changed_cb);
         let initial_out = cfg.audio_output.clone();
 
         thread::spawn(move || {
@@ -100,6 +104,9 @@ impl AudioHost {
                             Arc::clone(&flag_thread),
                         );
                         *status_thread.lock() = out_mgr.status.clone();
+                        if let Some(ref cb) = *cb_thread.lock() {
+                            cb();
+                        }
                     }
                 }
 
@@ -119,6 +126,9 @@ impl AudioHost {
                                     Arc::clone(&flag_thread),
                                 ) {
                                     *status_thread.lock() = st;
+                                    if let Some(ref cb) = *cb_thread.lock() {
+                                        cb();
+                                    }
                                 }
                             }
                         }
@@ -134,8 +144,16 @@ impl AudioHost {
             key_tx,
             typing_enabled,
             recording,
+            device_changed_cb,
             out_tx,
         }
+    }
+
+    pub fn set_device_changed_callback<F>(&self, cb: F)
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        *self.device_changed_cb.lock() = Some(Box::new(cb));
     }
 
     pub fn snapshot(&self) -> PlaybackSnapshot {

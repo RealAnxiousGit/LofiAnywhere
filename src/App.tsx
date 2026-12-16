@@ -101,6 +101,7 @@ export const App: React.FC = () => {
     let unlistenClose: (() => void) | undefined;
     let unlistenPlayback: (() => void) | undefined;
     let unlistenSaved: (() => void) | undefined;
+    let unlistenDevice: (() => void) | undefined;
 
     void api.listenEvent<boolean>("overlay:open", () => {
       setMotionState("open");
@@ -131,11 +132,18 @@ export const App: React.FC = () => {
       unlistenSaved = fn;
     });
 
+    void api.listenEvent<void>("audio:device-changed", () => {
+      void hydrateAll();
+    }).then((fn) => {
+      unlistenDevice = fn;
+    });
+
     return () => {
       unlistenOpen?.();
       unlistenClose?.();
       unlistenPlayback?.();
       unlistenSaved?.();
+      unlistenDevice?.();
     };
   }, [hydrateAll]);
 

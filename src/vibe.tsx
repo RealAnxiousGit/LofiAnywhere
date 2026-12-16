@@ -59,6 +59,49 @@ function makeParticles(): Particle[] {
   return out;
 }
 
+function buildRibbonStrip(
+  xs: Float32Array,
+  ys: Float32Array,
+  count: number,
+  halfWidthNdc: number,
+  r: number,
+  g: number,
+  b: number,
+  baseAlpha: number
+): Float32Array {
+  // 2 vertices per point x 6 floats (x, y, r, g, b, a)
+  const verts = new Float32Array(count * 2 * 6);
+  let out = 0;
+  for (let i = 0; i < count; i++) {
+    const iPrev = i > 0 ? i - 1 : 0;
+    const iNext = i + 1 < count ? i + 1 : count - 1;
+    let dx = xs[iNext] - xs[iPrev];
+    let dy = ys[iNext] - ys[iPrev];
+    const len = Math.hypot(dx, dy) || 1;
+    dx /= len;
+    dy /= len;
+    const nx = -dy * halfWidthNdc;
+    const ny = dx * halfWidthNdc;
+    const edgeFade = Math.sin((i / (count - 1)) * Math.PI);
+    const a = baseAlpha * (0.20 + 0.80 * edgeFade);
+
+    verts[out++] = xs[i] + nx;
+    verts[out++] = ys[i] + ny;
+    verts[out++] = r;
+    verts[out++] = g;
+    verts[out++] = b;
+    verts[out++] = a;
+
+    verts[out++] = xs[i] - nx;
+    verts[out++] = ys[i] - ny;
+    verts[out++] = r;
+    verts[out++] = g;
+    verts[out++] = b;
+    verts[out++] = a;
+  }
+  return verts;
+}
+
 const isTauri = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -71,11 +114,12 @@ const VibeCanvas: React.FC = () => {
 
     const params = new URLSearchParams(window.location.search);
     const previewTheme = params.get("previewTheme") ?? "amber";
+    const useWebGl = params.get("hw") !== "0";
 
     let state: VibeFramePayload = {
       wave: new Array(128).fill(0),
       theme: previewTheme,
-      hw_accel: true,
+      hw_accel: useWebGl,
       layer: "top",
       opacity: 0.68,
       is_playing: true,
@@ -83,13 +127,15 @@ const VibeCanvas: React.FC = () => {
 
     const particles = makeParticles();
     const smoothWave = new Float32Array(128);
+    const waveX = new Float32Array(128);
+    const waveY = new Float32Array(128);
     let alive = true;
     let lastTime = performance.now();
     let lastPoll = 0;
+    let lastDraw2d = 0;
 
-    // Probe WebGL2 high-performance dedicated GPU context when hardware acceleration is enabled.
     let gl: WebGL2RenderingContext | null = null;
-    if (state.hw_accel) {
+    if (useWebGl) {
       gl = canvas.getContext("webgl2", {
         alpha: true,
         antialias: true,
@@ -98,12 +144,12 @@ const VibeCanvas: React.FC = () => {
       });
     }
 
-    // Use WebGL2 point/line shaders when active; otherwise fall back cleanly to 2D Canvas.
     let glProg: WebGLProgram | null = null;
     let glBuf: WebGLBuffer | null = null;
     let posLoc = -1;
     let colLoc = -1;
     let ptSizeLoc: WebGLUniformLocation | null = null;
+    let isPointLoc: WebGLUniformLocation | null = null;
 
     if (gl) {
       const vsSrc = `#version 300 es
@@ -147,6 +193,7 @@ const VibeCanvas: React.FC = () => {
       posLoc = gl.getAttribLocation(prog, "a_pos");
       colLoc = gl.getAttribLocation(prog, "a_col");
       ptSizeLoc = gl.getUniformLocation(prog, "u_ptSize");
+      isPointLoc = gl.getUniformLocation(prog, "u_isPoint");
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     }
@@ -155,6 +202,14 @@ const VibeCanvas: React.FC = () => {
 
     const tick = (now: number) => {
       if (!alive) return;
+
+      // Cap CPU-rendered 2D fallback to ~30fps to preserve GPU/CPU headroom during heavy games.
+      if (!gl && now - lastDraw2d < 32) {
+        requestAnimationFrame(tick);
+        return;
+      }
+      lastDraw2d = now;
+
       const dt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
 
@@ -219,50 +274,65 @@ const VibeCanvas: React.FC = () => {
         gl.useProgram(glProg);
         gl.bindBuffer(gl.ARRAY_BUFFER, glBuf);
 
-        const isPointLoc = gl.getUniformLocation(glProg, "u_isPoint");
-
-        // 1. Oscilloscope center ribbon (glow pass + crisp line pass)
-        const waveVerts: number[] = [];
         for (let i = 0; i < 128; i++) {
           const u = i / 127;
-          const xNdc = -0.52 + u * 1.04;
-          const edgeFade = Math.sin(u * Math.PI);
-          const amp = smoothWave[i] * 0.28 * edgeFade;
-          const a = op * (0.28 + 0.68 * edgeFade);
-          waveVerts.push(xNdc, amp, nr, ng, nb, a);
+          waveX[i] = -0.52 + u * 1.04;
+          waveY[i] = smoothWave[i] * 0.28 * Math.sin(u * Math.PI);
         }
-        gl.uniform1i(isPointLoc, 0);
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(waveVerts), gl.DYNAMIC_DRAW);
-        gl.enableVertexAttribArray(posLoc);
-        gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 24, 0);
-        gl.enableVertexAttribArray(colLoc);
-        gl.vertexAttribPointer(colLoc, 4, gl.FLOAT, false, 24, 8);
-        gl.lineWidth(2.0);
-        gl.drawArrays(gl.LINE_STRIP, 0, 128);
 
-        // 2. Fireflies & embers
+        // Convert pixel thickness to NDC so the ribbon renders identically across DPIs and Direct3D11 ANGLE.
+        const pxToNdc = 2.0 / Math.max(1, h);
+        gl.uniform1i(isPointLoc, 0);
+        gl.enableVertexAttribArray(posLoc);
+        gl.enableVertexAttribArray(colLoc);
+
+        // Pass 1: Soft phosphor outer glow ribbon (12px total width)
+        const glowStrip = buildRibbonStrip(waveX, waveY, 128, 6.0 * pxToNdc, nr, ng, nb, op * 0.18);
+        gl.bufferData(gl.ARRAY_BUFFER, glowStrip, gl.DYNAMIC_DRAW);
+        gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 24, 0);
+        gl.vertexAttribPointer(colLoc, 4, gl.FLOAT, false, 24, 8);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 256);
+
+        // Pass 2: Crisp core waveform ribbon (3px total width)
+        const coreStrip = buildRibbonStrip(waveX, waveY, 128, 1.5 * pxToNdc, nr, ng, nb, op * 0.92);
+        gl.bufferData(gl.ARRAY_BUFFER, coreStrip, gl.DYNAMIC_DRAW);
+        gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 24, 0);
+        gl.vertexAttribPointer(colLoc, 4, gl.FLOAT, false, 24, 8);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 256);
+
+        // Pass 3: Fireflies & rising warm embers
         gl.uniform1i(isPointLoc, 1);
-        const ptVerts: number[] = [];
+        const ptVerts = new Float32Array(particles.length * 6);
+        let pOut = 0;
         for (const p of particles) {
           const xNdc = p.x * 2 - 1;
           const yNdc = 1 - p.y * 2;
+          ptVerts[pOut++] = xNdc;
+          ptVerts[pOut++] = yNdc;
           if (p.kind === "firefly") {
             const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(p.phase));
-            ptVerts.push(xNdc, yNdc, nr, ng, nb, op * 0.62 * pulse);
+            ptVerts[pOut++] = nr;
+            ptVerts[pOut++] = ng;
+            ptVerts[pOut++] = nb;
+            ptVerts[pOut++] = op * 0.65 * pulse;
           } else {
             const fade = Math.sin(p.life * Math.PI);
-            ptVerts.push(xNdc, yNdc, 1.0, 0.58, 0.24, op * 0.72 * fade);
+            ptVerts[pOut++] = 1.0;
+            ptVerts[pOut++] = 0.58;
+            ptVerts[pOut++] = 0.24;
+            ptVerts[pOut++] = op * 0.72 * fade;
           }
         }
-        gl.uniform1f(ptSizeLoc, 14.0 * dpr);
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(ptVerts), gl.DYNAMIC_DRAW);
+        gl.uniform1f(ptSizeLoc, 15.0 * dpr);
+        gl.bufferData(gl.ARRAY_BUFFER, ptVerts, gl.DYNAMIC_DRAW);
+        gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 24, 0);
+        gl.vertexAttribPointer(colLoc, 4, gl.FLOAT, false, 24, 8);
         gl.drawArrays(gl.POINTS, 0, particles.length);
       } else if (ctx2d) {
         ctx2d.save();
         ctx2d.scale(dpr, dpr);
         ctx2d.clearRect(0, 0, w, h);
 
-        // Soft center oscilloscope
         const startX = w * 0.24;
         const spanW = w * 0.52;
         const midY = h * 0.5;
@@ -275,8 +345,8 @@ const VibeCanvas: React.FC = () => {
           if (i === 0) ctx2d.moveTo(x, y);
           else ctx2d.lineTo(x, y);
         }
-        ctx2d.strokeStyle = `rgba(${r}, ${g}, ${b}, ${op * 0.8})`;
-        ctx2d.lineWidth = 2;
+        ctx2d.strokeStyle = `rgba(${r}, ${g}, ${b}, ${op * 0.85})`;
+        ctx2d.lineWidth = 2.4;
         ctx2d.stroke();
 
         for (const p of particles) {

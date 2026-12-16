@@ -15,7 +15,7 @@ use keyboard_hook::start_keyboard_listener;
 use parking_lot::Mutex;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use tauri::{Manager, RunEvent};
+use tauri::{Emitter, Manager, RunEvent};
 use tray::setup_tray;
 use window::{attach_window_events, AppControlState};
 
@@ -81,6 +81,10 @@ pub fn run() {
             }
             setup_tray(handle)?;
             let _ = sync_hotkeys(handle, &initial_keybinds);
+            let handle_dev = handle.clone();
+            handle.state::<AudioHost>().set_device_changed_callback(move || {
+                let _ = handle_dev.emit("audio:device-changed", ());
+            });
             Ok(())
         })
         .build(tauri::generate_context!())
