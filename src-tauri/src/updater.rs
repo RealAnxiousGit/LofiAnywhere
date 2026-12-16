@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use windows::core::PCWSTR;
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
@@ -20,7 +20,6 @@ pub const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/RealAnxiousGit/LofiAnywhere/releases/latest";
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const DETACHED_PROCESS: u32 = 0x0000_0008;
 const MAX_RELEASE_JSON_BYTES: usize = 512 * 1024;
 const MAX_DOWNLOAD_BYTES: usize = 120 * 1024 * 1024;
 const MIN_ASSET_BYTES: usize = 500_000;
@@ -413,65 +412,74 @@ pub fn download_and_stage_update(info: &UpdateInfo) -> Result<PathBuf, String> {
          $exe = '{exe_esc}'\n\
          $stage = '{stage_esc}'\n\
          $kind = '{kind_esc}'\n\
-         for ($i = 0; $i -lt 80; $i++) {{\n\
-           if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\n\
-           Start-Sleep -Milliseconds 250\n\
-         }}\n\
-         Start-Sleep -Milliseconds 400\n\
-         if ($kind -eq 'installer') {{\n\
-           Start-Process -FilePath $dl -ArgumentList '/S' -Wait\n\
-           $launch = $exe\n\
-           if (-not (Test-Path -LiteralPath $launch)) {{\n\
-             $fallback = Join-Path $env:LOCALAPPDATA 'LofiAnywhere\\LofiAnywhere.exe'\n\
-             if (Test-Path -LiteralPath $fallback) {{ $launch = $fallback }}\n\
+         $logPath = Join-Path $stage 'updater.log'\n\
+         try {{\n\
+           for ($i = 0; $i -lt 80; $i++) {{\n\
+             if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\n\
+             Start-Sleep -Milliseconds 250\n\
            }}\n\
-           if (Test-Path -LiteralPath $launch) {{ Start-Process -FilePath $launch }}\n\
-         }} elseif ($kind -eq 'portable_exe') {{\n\
-           $bak = $exe + '.bak'\n\
-           if (Test-Path -LiteralPath $bak) {{ Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue }}\n\
-           if (Test-Path -LiteralPath $exe) {{ Move-Item -LiteralPath $exe -Destination $bak -Force }}\n\
-           $moved = $false\n\
-           for ($r = 0; $r -lt 12; $r++) {{\n\
-             try {{\n\
-               Move-Item -LiteralPath $dl -Destination $exe -Force\n\
-               $moved = $true\n\
-               break\n\
-             }} catch {{\n\
-               Start-Sleep -Milliseconds 250\n\
+           Start-Sleep -Milliseconds 400\n\
+           if ($kind -eq 'installer') {{\n\
+             Start-Process -FilePath $dl -ArgumentList '/S','/UPDATE' -Wait\n\
+             Start-Sleep -Milliseconds 350\n\
+             $launch = $exe\n\
+             if (-not (Test-Path -LiteralPath $launch)) {{\n\
+               $fallback = Join-Path $env:LOCALAPPDATA 'LofiAnywhere\\LofiAnywhere.exe'\n\
+               if (Test-Path -LiteralPath $fallback) {{ $launch = $fallback }}\n\
              }}\n\
-           }}\n\
-           if (-not $moved) {{\n\
-             if (Test-Path -LiteralPath $bak) {{ Move-Item -LiteralPath $bak -Destination $exe -Force -ErrorAction SilentlyContinue }}\n\
-             throw 'Could not replace LofiAnywhere executable.'\n\
-           }}\n\
-           Start-Process -FilePath $exe\n\
-           Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue\n\
-         }} elseif ($kind -eq 'portable_zip') {{\n\
-           $extractDir = Join-Path $stage 'extracted'\n\
-           Expand-Archive -LiteralPath $dl -DestinationPath $extractDir -Force\n\
-           $newExe = Get-ChildItem -Path $extractDir -Recurse -Filter 'LofiAnywhere.exe' | Select-Object -First 1\n\
-           if (-not $newExe) {{ throw 'Updated LofiAnywhere.exe missing in archive.' }}\n\
-           $bak = $exe + '.bak'\n\
-           if (Test-Path -LiteralPath $bak) {{ Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue }}\n\
-           if (Test-Path -LiteralPath $exe) {{ Move-Item -LiteralPath $exe -Destination $bak -Force }}\n\
-           $moved = $false\n\
-           for ($r = 0; $r -lt 12; $r++) {{\n\
-             try {{\n\
-               Copy-Item -LiteralPath $newExe.FullName -Destination $exe -Force\n\
-               $moved = $true\n\
-               break\n\
-             }} catch {{\n\
-               Start-Sleep -Milliseconds 250\n\
+             if (Test-Path -LiteralPath $launch) {{\n\
+               Start-Process -FilePath $launch -WorkingDirectory (Split-Path -Parent $launch)\n\
              }}\n\
+           }} elseif ($kind -eq 'portable_exe') {{\n\
+             $bak = $exe + '.bak'\n\
+             if (Test-Path -LiteralPath $bak) {{ Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue }}\n\
+             if (Test-Path -LiteralPath $exe) {{ Move-Item -LiteralPath $exe -Destination $bak -Force }}\n\
+             $moved = $false\n\
+             for ($r = 0; $r -lt 12; $r++) {{\n\
+               try {{\n\
+                 Move-Item -LiteralPath $dl -Destination $exe -Force\n\
+                 $moved = $true\n\
+                 break\n\
+               }} catch {{\n\
+                 Start-Sleep -Milliseconds 250\n\
+               }}\n\
+             }}\n\
+             if (-not $moved) {{\n\
+               if (Test-Path -LiteralPath $bak) {{ Move-Item -LiteralPath $bak -Destination $exe -Force -ErrorAction SilentlyContinue }}\n\
+               throw 'Could not replace LofiAnywhere executable.'\n\
+             }}\n\
+             Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe)\n\
+             Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue\n\
+           }} elseif ($kind -eq 'portable_zip') {{\n\
+             $extractDir = Join-Path $stage 'extracted'\n\
+             Expand-Archive -LiteralPath $dl -DestinationPath $extractDir -Force\n\
+             $newExe = Get-ChildItem -Path $extractDir -Recurse -Filter 'LofiAnywhere.exe' | Select-Object -First 1\n\
+             if (-not $newExe) {{ throw 'Updated LofiAnywhere.exe missing in archive.' }}\n\
+             $bak = $exe + '.bak'\n\
+             if (Test-Path -LiteralPath $bak) {{ Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue }}\n\
+             if (Test-Path -LiteralPath $exe) {{ Move-Item -LiteralPath $exe -Destination $bak -Force }}\n\
+             $moved = $false\n\
+             for ($r = 0; $r -lt 12; $r++) {{\n\
+               try {{\n\
+                 Copy-Item -LiteralPath $newExe.FullName -Destination $exe -Force\n\
+                 $moved = $true\n\
+                 break\n\
+               }} catch {{\n\
+                 Start-Sleep -Milliseconds 250\n\
+               }}\n\
+             }}\n\
+             if (-not $moved) {{\n\
+               if (Test-Path -LiteralPath $bak) {{ Move-Item -LiteralPath $bak -Destination $exe -Force -ErrorAction SilentlyContinue }}\n\
+               throw 'Could not copy updated LofiAnywhere executable.'\n\
+             }}\n\
+             Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe)\n\
+             Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue\n\
            }}\n\
-           if (-not $moved) {{\n\
-             if (Test-Path -LiteralPath $bak) {{ Move-Item -LiteralPath $bak -Destination $exe -Force -ErrorAction SilentlyContinue }}\n\
-             throw 'Could not copy updated LofiAnywhere executable.'\n\
-           }}\n\
-           Start-Process -FilePath $exe\n\
-           Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue\n\
-         }}\n\
-         Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue\n"
+           Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue\n\
+         }} catch {{\n\
+           Set-Content -LiteralPath $logPath -Value ($_ | Out-String) -ErrorAction SilentlyContinue\n\
+           throw\n\
+         }}\n"
     );
 
     fs::write(&script_path, script_body)
@@ -481,10 +489,21 @@ pub fn download_and_stage_update(info: &UpdateInfo) -> Result<PathBuf, String> {
 }
 
 pub fn spawn_updater_helper(script_path: &Path) -> Result<(), String> {
+    // Use CREATE_NO_WINDOW without DETACHED_PROCESS so powershell.exe reliably executes after exit
     Command::new("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"])
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
         .arg(script_path)
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("Failed launching updater process: {e}"))?;
     Ok(())
@@ -596,5 +615,32 @@ mod tests {
         assert!(parse_release_json("1.3.0", same_json, false)
             .expect("valid")
             .is_none());
+    }
+
+    #[test]
+    fn spawn_updater_helper_executes_powershell_script_on_windows() {
+        let dir = std::env::temp_dir().join("lofianywhere_spawn_updater_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("test_marker.ps1");
+        let marker = dir.join("done.txt");
+        let marker_esc = ps_escape(&marker.to_string_lossy());
+        fs::write(&script, format!("Set-Content -LiteralPath '{marker_esc}' -Value 'UPDATED_OK' -NoNewline\n")).unwrap();
+
+        spawn_updater_helper(&script).expect("spawn powershell helper");
+
+        let mut content = None;
+        for _ in 0..60 {
+            if let Ok(text) = fs::read_to_string(&marker) {
+                if !text.is_empty() {
+                    content = Some(text);
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(content.as_deref(), Some("UPDATED_OK"));
     }
 }

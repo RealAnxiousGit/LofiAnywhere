@@ -7,6 +7,8 @@
 
   Function ClearSettingsPageCreate
     ${If} $PassiveMode = 1
+    ${OrIf} ${Silent}
+    ${OrIf} $UpdateMode = 1
       Abort
     ${EndIf}
 

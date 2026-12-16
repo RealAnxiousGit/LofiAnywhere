@@ -223,6 +223,7 @@ pub fn toggle_vibe_mode(app: &AppHandle, enable: bool) -> Result<bool, String> {
         }
         let _ = win.emit("vibe:config-changed", ());
         ctrl.vibe_active.store(true, Ordering::Release);
+        app.state::<AudioHost>().sync_desktop_loopback(true);
         let ss = cfg.vibe.layer == "screensaver";
         ctrl.screensaver_active.store(ss, Ordering::Release);
         let overlay_open = ctrl.overlay_visible.load(Ordering::Acquire);

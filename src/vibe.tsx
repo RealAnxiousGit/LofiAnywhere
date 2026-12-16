@@ -406,8 +406,8 @@ const VibeCanvas: React.FC = () => {
       if (!alive) return;
 
       const capFps = state.max_fps > 0 ? state.max_fps : 0;
-      const minIntervalMs = capFps > 0 ? 1000 / capFps : 0;
-      if (minIntervalMs > 0 && now - lastDraw < minIntervalMs - 1.2) {
+      const minIntervalMs = capFps > 0 ? 1000 / capFps : 1000 / 240;
+      if (now - lastDraw < minIntervalMs - 1.2) {
         requestAnimationFrame(tick);
         return;
       }

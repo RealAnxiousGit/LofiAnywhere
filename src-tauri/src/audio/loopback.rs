@@ -14,6 +14,7 @@ struct LoopbackState {
     pos: usize,
     sr: f32,
     lp_state: f32,
+    agc_gain: f32,
     vibe_rms: f32,
     vibe_kick_energy: f32,
 }
@@ -31,6 +32,7 @@ impl LoopbackBuffer {
                 pos: 0,
                 sr: 48000.0,
                 lp_state: 0.0,
+                agc_gain: 1.0,
                 vibe_rms: 0.0,
                 vibe_kick_energy: 0.0,
             }),
@@ -43,6 +45,7 @@ impl LoopbackBuffer {
         st.ring.fill(0.0);
         st.pos = 0;
         st.lp_state = 0.0;
+        st.agc_gain = 1.0;
         st.vibe_rms = 0.0;
         st.vibe_kick_energy = 0.0;
         self.last_packet_ms.store(0, Ordering::Release);
@@ -54,32 +57,52 @@ impl LoopbackBuffer {
         }
         let sr = sr.max(8000.0);
         let lp_alpha = 1.0 - (-TAU * 135.0 / sr).exp();
-        let mut sq_sum = 0.0_f32;
-        let mut lf_sq_sum = 0.0_f32;
+        let n = samples.len() as f32;
 
-        let mut st = self.inner.lock();
-        st.sr = sr;
-        let mut pos = st.pos;
-        let mut lp = st.lp_state;
+        let mut sq_sum = 0.0_f32;
         for &raw in samples {
             let s = if raw.is_finite() {
                 raw.clamp(-1.0, 1.0)
             } else {
                 0.0
             };
+            sq_sum += s * s;
+        }
+        let raw_rms = (sq_sum / n).sqrt();
+
+        let mut st = self.inner.lock();
+        st.sr = sr;
+        let target_gain = if raw_rms > 0.008 {
+            (0.24 / raw_rms).clamp(1.0, 2.6)
+        } else {
+            1.0
+        };
+        st.agc_gain = if target_gain > st.agc_gain {
+            st.agc_gain * 0.90 + target_gain * 0.10
+        } else {
+            st.agc_gain * 0.80 + target_gain * 0.20
+        };
+        let gain = st.agc_gain;
+
+        let mut pos = st.pos;
+        let mut lp = st.lp_state;
+        let mut lf_sq_sum = 0.0_f32;
+        for &raw in samples {
+            let s = if raw.is_finite() {
+                (raw * gain).clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
             st.ring[pos] = s;
             pos = (pos + 1) % OSC_RAW_LEN;
-            sq_sum += s * s;
             lp += (s - lp) * lp_alpha;
             lf_sq_sum += lp * lp;
         }
         st.pos = pos;
         st.lp_state = lp;
 
-        let n = samples.len() as f32;
-        let rms = (sq_sum / n).sqrt();
         let lf_rms = (lf_sq_sum / n).sqrt();
-        let norm_rms = (rms * 2.8).min(1.0);
+        let norm_rms = ((raw_rms * gain) * 2.8).min(1.0);
         let norm_kick = (lf_rms * 3.8).min(1.0);
         st.vibe_rms = st.vibe_rms * 0.65 + norm_rms * 0.35;
         st.vibe_kick_energy = if norm_kick > st.vibe_kick_energy {
