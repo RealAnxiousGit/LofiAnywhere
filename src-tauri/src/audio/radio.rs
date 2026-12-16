@@ -1,4 +1,4 @@
-use super::history::TrackSpec;
+use super::history::{TimeSignature, TrackSpec};
 use super::theory::{mood_progression_bank, voice_lead_progression};
 use crate::config::AppConfig;
 use rand::{Rng, SeedableRng};
@@ -25,11 +25,11 @@ impl TrackPhase {
     }
 }
 
-pub fn phase_for_bar(bar: u32, total_bars: u32, lock_vibe: bool, bridge_bars_left: Option<u32>) -> TrackPhase {
+pub fn phase_for_bar(bar: u32, total_bars: u32, loop_track: bool, bridge_bars_left: Option<u32>) -> TrackPhase {
     if bridge_bars_left.is_some() {
         return TrackPhase::OutroBridge;
     }
-    if !lock_vibe && bar + 2 >= total_bars {
+    if !loop_track && bar + 2 >= total_bars {
         return TrackPhase::OutroBridge;
     }
     let bar_in_cycle = bar % total_bars.max(16);
@@ -44,7 +44,7 @@ pub fn phase_for_bar(bar: u32, total_bars: u32, lock_vibe: bool, bridge_bars_lef
     }
 }
 
-/// Builds a fresh procedural TrackSpec from mood/custom config and deterministic seed.
+/// Builds a fresh procedural TrackSpec with ~75% 4/4, ~15% 3/4 jazz waltz, and ~10% 6/8 sway.
 pub fn build_track_spec(
     track_number: u32,
     seed: u64,
@@ -66,12 +66,11 @@ pub fn build_track_spec(
         let idx = rng.gen_range(0..bank.len());
         let (r, m, prog) = &bank[idx];
         let romans: Vec<String> = prog.iter().map(|s| (*s).to_string()).collect();
-        // Gently nudge BPM within +/-3 BPM of user preference on auto-mixed tracks
         let base_bpm = override_bpm.unwrap_or(cfg.bpm);
         let track_bpm = if track_number <= 1 {
             base_bpm
         } else {
-            (base_bpm + rng.gen_range(-2.0..=2.0)).round().clamp(60.0, 94.0)
+            (base_bpm + rng.gen_range(-3.0..=3.0)).round().clamp(58.0, 96.0)
         };
         (
             (*r).to_string(),
@@ -82,9 +81,22 @@ pub fn build_track_spec(
         )
     };
 
+    let time_signature = if track_number <= 1 || cfg.mood == "custom" {
+        TimeSignature::FourFour
+    } else {
+        let roll: f32 = rng.gen();
+        if roll < 0.75 {
+            TimeSignature::FourFour
+        } else if roll < 0.90 {
+            TimeSignature::ThreeFour
+        } else {
+            TimeSignature::SixEight
+        }
+    };
+
     let chords = voice_lead_progression(&key_root, &mode, &romans);
-    let drum_pattern_id = rng.gen_range(0..4);
-    let guitar_pattern_id = rng.gen_range(0..4);
+    let drum_pattern_id = rng.gen_range(0..8);
+    let guitar_pattern_id = rng.gen_range(0..6);
     let total_bars = if rng.gen_bool(0.5) { 24 } else { 32 };
 
     TrackSpec {
@@ -96,6 +108,7 @@ pub fn build_track_spec(
         chords,
         bpm,
         swing,
+        time_signature,
         drum_pattern_id,
         guitar_pattern_id,
         total_bars,

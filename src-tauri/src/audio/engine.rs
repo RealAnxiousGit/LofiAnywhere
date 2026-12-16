@@ -1,11 +1,13 @@
 use super::ambience::AmbienceGen;
-use super::dsp::{MasterDsp, VISUALIZER_BINS};
+use super::drum_sampler::AcousticDrumKit;
+use super::dsp::{MasterDsp, OSCILLOSCOPE_LEN, VISUALIZER_BINS};
 use super::history::TrackSpec;
 use super::radio::build_track_spec;
 use super::sequencer::Sequencer;
 use super::theory::{encode_vibe_seed, VibeSeed};
-use super::voices::{DrumKit, GuitarBank, LofiBass, RhodesBank};
+use super::voices::{GuitarBank, LofiBass, RhodesBank, TypingSynth};
 use crate::config::AppConfig;
+use crossbeam_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -13,9 +15,10 @@ pub struct PlaybackSnapshot {
     pub is_playing: bool,
     pub is_ducked: bool,
     pub is_muted: bool,
-    pub lock_vibe: bool,
+    pub loop_track: bool,
     pub mood: String,
     pub key_label: String,
+    pub time_signature: String,
     pub bpm: f32,
     pub swing: f32,
     pub current_chord: String,
@@ -28,14 +31,23 @@ pub struct PlaybackSnapshot {
     pub rewind_depth: usize,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct KeyEventMsg {
+    pub vk_code: u16,
+    pub is_key_up: bool,
+}
+
 /// Complete self-contained procedural audio engine rendered on the real-time audio thread.
 pub struct AudioEngine {
     sr: f32,
     piano: RhodesBank,
     bass: LofiBass,
     guitar: GuitarBank,
-    drums: DrumKit,
+    drums: AcousticDrumKit,
     ambience: AmbienceGen,
+    typing: TypingSynth,
+    key_rx: Receiver<KeyEventMsg>,
+    recorder_tx: Option<Sender<[f32; 2]>>,
     pub dsp: MasterDsp,
     pub seq: Sequencer,
     pub cfg: AppConfig,
@@ -46,12 +58,14 @@ pub struct AudioEngine {
 }
 
 impl AudioEngine {
-    pub fn new(sr: f32, cfg: AppConfig) -> Self {
-        let piano = RhodesBank::new(sr);
+    pub fn new(sr: f32, cfg: AppConfig, key_rx: Receiver<KeyEventMsg>) -> Self {
+        let mut piano = RhodesBank::new(sr);
+        piano.set_vibrato(cfg.rhodes_vibrato);
         let bass = LofiBass::new(sr);
         let guitar = GuitarBank::new(sr);
-        let drums = DrumKit::new(sr);
+        let drums = AcousticDrumKit::new(sr);
         let ambience = AmbienceGen::new(sr);
+        let typing = TypingSynth::new(sr);
         let dsp = MasterDsp::new(sr, &cfg);
         let seq = Sequencer::new(sr, &cfg);
         Self {
@@ -61,6 +75,9 @@ impl AudioEngine {
             guitar,
             drums,
             ambience,
+            typing,
+            key_rx,
+            recorder_tx: None,
             dsp,
             seq,
             cfg,
@@ -81,14 +98,20 @@ impl AudioEngine {
         self.guitar.set_sample_rate(sr);
         self.drums.set_sample_rate(sr);
         self.ambience.set_sample_rate(sr);
+        self.typing.set_sample_rate(sr);
         self.dsp.set_sample_rate(sr);
         self.seq.set_sample_rate(sr);
     }
 
+    pub fn set_recorder_tap(&mut self, tx: Option<Sender<[f32; 2]>>) {
+        self.recorder_tx = tx;
+    }
+
     pub fn sync_config(&mut self, cfg: AppConfig) {
-        self.seq.lock_vibe = cfg.lock_vibe;
+        self.seq.loop_track = cfg.loop_track;
         self.seq.track.bpm = cfg.bpm;
         self.seq.track.swing = cfg.swing;
+        self.piano.set_vibrato(cfg.rhodes_vibrato);
         self.dsp.apply_config(&cfg, self.is_ducked, self.is_muted);
         self.cfg = cfg;
     }
@@ -154,9 +177,10 @@ impl AudioEngine {
             is_playing: self.seq.is_playing,
             is_ducked: self.is_ducked,
             is_muted: self.is_muted,
-            lock_vibe: self.seq.lock_vibe,
+            loop_track: self.seq.loop_track,
             mood: t.mood.clone(),
             key_label,
+            time_signature: t.time_signature.as_str().to_string(),
             bpm: t.bpm,
             swing: t.swing,
             current_chord: self.seq.current_chord_symbol().to_string(),
@@ -174,8 +198,19 @@ impl AudioEngine {
         self.dsp.visualizer_snapshot()
     }
 
+    pub fn oscilloscope_frame(&self) -> [f32; OSCILLOSCOPE_LEN] {
+        self.dsp.oscilloscope_snapshot()
+    }
+
     #[inline]
     pub fn render_stereo_frame(&mut self) -> (f32, f32) {
+        // Drain pending keyboard typing events cleanly on the audio thread
+        while let Ok(ev) = self.key_rx.try_recv() {
+            if self.cfg.stems.typing.enabled {
+                self.typing.trigger(ev.vk_code, ev.is_key_up);
+            }
+        }
+
         self.seq.tick_sample(
             &self.cfg,
             &mut self.piano,
@@ -216,6 +251,12 @@ impl AudioEngine {
             ((0.0, 0.0), (0.0, 0.0))
         };
 
+        let typing = if self.cfg.stems.typing.enabled || self.dsp.typing_gain.current() > 0.001 {
+            self.typing.next_sample()
+        } else {
+            (0.0, 0.0)
+        };
+
         let out = self.dsp.process_frame(
             piano,
             bass,
@@ -224,8 +265,12 @@ impl AudioEngine {
             kick_sc,
             vinyl,
             rain,
+            typing,
             self.sample_counter,
         );
+        if let Some(ref tx) = self.recorder_tx {
+            let _ = tx.try_send([out.0, out.1]);
+        }
         self.sample_counter = self.sample_counter.wrapping_add(1);
         out
     }
@@ -234,11 +279,13 @@ impl AudioEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossbeam_channel::unbounded;
 
     #[test]
     fn renders_five_seconds_finite_audio_with_clean_auto_mix_bridge() {
         let cfg = AppConfig::default();
-        let mut eng = AudioEngine::new(48000.0, cfg);
+        let (_tx, rx) = unbounded();
+        let mut eng = AudioEngine::new(48000.0, cfg, rx);
         let mut peak = 0.0_f32;
         let mut non_zero = 0usize;
 

@@ -27,6 +27,7 @@ pub struct StemsConfig {
     pub drums: StemConfig,
     pub vinyl: StemConfig,
     pub rain: StemConfig,
+    pub typing: StemConfig,
 }
 
 impl Default for StemsConfig {
@@ -37,7 +38,8 @@ impl Default for StemsConfig {
             guitar: StemConfig { enabled: true, volume: 0.56 },
             drums: StemConfig { enabled: true, volume: 0.74 },
             vinyl: StemConfig { enabled: true, volume: 0.34 },
-            rain: StemConfig { enabled: true, volume: 0.22 },
+            rain: StemConfig { enabled: true, volume: 0.24 },
+            typing: StemConfig { enabled: false, volume: 0.52 },
         }
     }
 }
@@ -95,6 +97,14 @@ impl Default for AudioOutputConfig {
     }
 }
 
+/// Returns true only when WASAPI device/format parameters require reopening the cpal stream.
+pub fn needs_stream_rebuild(prev: &AudioOutputConfig, next: &AudioOutputConfig) -> bool {
+    prev.device_name != next.device_name
+        || prev.channel_pair != next.channel_pair
+        || prev.sample_rate != next.sample_rate
+        || prev.buffer_size != next.buffer_size
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct KeybindsConfig {
@@ -104,7 +114,8 @@ pub struct KeybindsConfig {
     pub next_track: Option<String>,
     pub quick_duck: Option<String>,
     pub mute: Option<String>,
-    pub lock_vibe: Option<String>,
+    #[serde(alias = "lock_vibe")]
+    pub loop_track: Option<String>,
 }
 
 impl Default for KeybindsConfig {
@@ -116,7 +127,50 @@ impl Default for KeybindsConfig {
             next_track: None,
             quick_duck: None,
             mute: None,
-            lock_vibe: None,
+            loop_track: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SessionsConfig {
+    pub output_dir: String,
+    pub default_format: String,
+    pub ask_where_to_save: bool,
+}
+
+pub fn default_sessions_dir() -> PathBuf {
+    let music = dirs::audio_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Music")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    music.join("LofiAnywhere").join("sessions")
+}
+
+impl Default for SessionsConfig {
+    fn default() -> Self {
+        Self {
+            output_dir: default_sessions_dir().to_string_lossy().into_owned(),
+            default_format: "flac".to_string(),
+            ask_where_to_save: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct VibeModeConfig {
+    pub hw_accel: bool,
+    pub layer: String,
+    pub opacity: f32,
+}
+
+impl Default for VibeModeConfig {
+    fn default() -> Self {
+        Self {
+            hw_accel: true,
+            layer: "top".to_string(),
+            opacity: 0.65,
         }
     }
 }
@@ -127,7 +181,8 @@ pub struct AppConfig {
     pub theme: String,
     pub pin_window: bool,
     pub webview_unload_secs: u64,
-    pub lock_vibe: bool,
+    #[serde(alias = "lock_vibe")]
+    pub loop_track: bool,
     pub mood: String,
     pub bpm: f32,
     pub swing: f32,
@@ -139,10 +194,12 @@ pub struct AppConfig {
     pub tape_wobble: f32,
     pub warmth: f32,
     pub master_lpf_hz: f32,
+    pub rhodes_vibrato: f32,
     pub custom_progression: CustomProgressionConfig,
     pub audio_output: AudioOutputConfig,
     pub keybinds: KeybindsConfig,
-    pub session_timer_mins: u32,
+    pub sessions: SessionsConfig,
+    pub vibe: VibeModeConfig,
 }
 
 impl Default for AppConfig {
@@ -151,7 +208,7 @@ impl Default for AppConfig {
             theme: "amber".to_string(),
             pin_window: false,
             webview_unload_secs: 15,
-            lock_vibe: false,
+            loop_track: false,
             mood: "jazzy".to_string(),
             bpm: 76.0,
             swing: 0.58,
@@ -163,10 +220,12 @@ impl Default for AppConfig {
             tape_wobble: 0.22,
             warmth: 0.28,
             master_lpf_hz: 9000.0,
+            rhodes_vibrato: 0.32,
             custom_progression: CustomProgressionConfig::default(),
             audio_output: AudioOutputConfig::default(),
             keybinds: KeybindsConfig::default(),
-            session_timer_mins: 25,
+            sessions: SessionsConfig::default(),
+            vibe: VibeModeConfig::default(),
         }
     }
 }
@@ -219,10 +278,14 @@ mod tests {
         assert!(cfg.keybinds.next_track.is_none());
         assert!(cfg.keybinds.quick_duck.is_none());
         assert!(cfg.keybinds.mute.is_none());
-        assert!(cfg.keybinds.lock_vibe.is_none());
+        assert!(cfg.keybinds.loop_track.is_none());
         assert!(!cfg.audio_output.mono_audio);
         assert!(cfg.audio_output.basic_limiter);
         assert!(cfg.audio_output.device_name.is_none());
+        assert!(!cfg.stems.typing.enabled);
+        assert!(!cfg.sessions.ask_where_to_save);
+        assert_eq!(cfg.sessions.default_format, "flac");
+        assert!(cfg.vibe.hw_accel);
     }
 
     #[test]
@@ -231,5 +294,20 @@ mod tests {
         let text = path.to_string_lossy().to_lowercase();
         assert!(text.contains("lofianywhere"));
         assert!(text.ends_with("settings.json"));
+    }
+
+    #[test]
+    fn stereo_width_does_not_require_stream_rebuild() {
+        let a = AudioOutputConfig::default();
+        let mut b = a.clone();
+        b.stereo_width = 0.65;
+        b.output_trim_db = -2.0;
+        b.mono_audio = true;
+        b.basic_limiter = false;
+        assert!(!needs_stream_rebuild(&a, &b));
+
+        let mut c = a.clone();
+        c.device_name = Some("Headphones".to_string());
+        assert!(needs_stream_rebuild(&a, &c));
     }
 }

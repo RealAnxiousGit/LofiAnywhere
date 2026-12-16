@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { AppConfig, PlaybackSnapshot } from "../types";
-import { LockIcon, NextIcon, PauseIcon, PlayIcon, RewindIcon } from "./Icons";
+import { LoopIcon, NextIcon, PauseIcon, PlayIcon, RewindIcon } from "./Icons";
 
 interface PlayTabProps {
   config: AppConfig;
@@ -19,6 +19,34 @@ const MOODS = [
   { id: "custom", label: "Custom" },
 ];
 
+const ROOTS = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
+const MODES = [
+  { id: "minor", label: "Minor" },
+  { id: "major", label: "Major" },
+  { id: "dorian", label: "Dorian" },
+];
+const JAZZ_CHORD_OPTIONS = [
+  "Imaj9",
+  "Imaj7",
+  "i9",
+  "i11",
+  "ii9",
+  "ii11",
+  "ii7b5",
+  "iii9",
+  "IVmaj9",
+  "IV13",
+  "iv9",
+  "iv11",
+  "V13",
+  "V7b9",
+  "V7#9",
+  "vi9",
+  "bIIImaj9",
+  "bVImaj7",
+  "bVII13",
+];
+
 export const PlayTab: React.FC<PlayTabProps> = ({
   config,
   playback,
@@ -32,6 +60,15 @@ export const PlayTab: React.FC<PlayTabProps> = ({
   const [bpmLocal, setBpmLocal] = useState(config.bpm);
   const [swingLocal, setSwingLocal] = useState(Math.round(config.swing * 100));
 
+  const [progRoot, setProgRoot] = useState(config.custom_progression.root);
+  const [progMode, setProgMode] = useState(config.custom_progression.mode);
+  const [progChords, setProgChords] = useState<string[]>(
+    config.custom_progression.chords.length >= 4
+      ? config.custom_progression.chords.slice(0, 4)
+      : ["ii9", "V13", "Imaj9", "vi9"]
+  );
+  const [progStatus, setProgStatus] = useState<string | null>(null);
+
   useEffect(() => {
     setSeedInput(playback.vibe_seed);
   }, [playback.vibe_seed]);
@@ -41,7 +78,6 @@ export const PlayTab: React.FC<PlayTabProps> = ({
     setSwingLocal(Math.round(config.swing * 100));
   }, [config.bpm, config.swing]);
 
-  // 60fps canvas visualizer that halts automatically when hidden, closing, or paused.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -56,11 +92,7 @@ export const PlayTab: React.FC<PlayTabProps> = ({
     let smoothBins = new Array(32).fill(0.06);
 
     const drawFrame = (ts: number) => {
-      if (!alive) return;
-
-      if (document.hidden || isClosing) {
-        return;
-      }
+      if (!alive || document.hidden || isClosing) return;
 
       if (playback.is_playing && ts - lastFetch > 33) {
         lastFetch = ts;
@@ -192,7 +224,9 @@ export const PlayTab: React.FC<PlayTabProps> = ({
           </div>
 
           <div className="text-right font-mono-readout text-xs" style={{ color: "var(--muted)" }}>
-            <div style={{ color: "var(--text)" }}>{playback.key_label}</div>
+            <div style={{ color: "var(--text)" }}>
+              {playback.key_label} · {playback.time_signature}
+            </div>
             <div>
               Bar {playback.bar_index}/{playback.total_bars}
             </div>
@@ -201,12 +235,12 @@ export const PlayTab: React.FC<PlayTabProps> = ({
 
         <canvas
           ref={canvasRef}
-          className="mt-2.5 h-12 w-full rounded"
+          className="mt-2.5 h-11 w-full rounded"
           aria-label="Live audio spectrum"
         />
 
-        {/* Transport Controls */}
-        <div className="mt-3 flex items-center justify-between gap-2">
+        {/* Transport Controls (Rewind, Play/Pause, Next, Loop Track) */}
+        <div className="mt-2.5 flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => void api.rewindPhrase().then(onPlaybackChange)}
@@ -254,18 +288,18 @@ export const PlayTab: React.FC<PlayTabProps> = ({
 
           <button
             type="button"
-            onClick={() => void api.setLockVibe(!playback.lock_vibe).then(onPlaybackChange)}
-            aria-pressed={playback.lock_vibe}
-            title="Keep current vibe indefinitely"
+            onClick={() => void api.setLoopTrack(!playback.loop_track).then(onPlaybackChange)}
+            aria-pressed={playback.loop_track}
+            title="Loop current track indefinitely"
             className="flex h-9 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors"
             style={{
-              backgroundColor: playback.lock_vibe ? "var(--accent)" : "var(--raised)",
-              borderColor: playback.lock_vibe ? "var(--accent)" : "var(--border)",
-              color: playback.lock_vibe ? "var(--on-accent)" : "var(--text)",
+              backgroundColor: playback.loop_track ? "var(--accent)" : "var(--raised)",
+              borderColor: playback.loop_track ? "var(--accent)" : "var(--border)",
+              color: playback.loop_track ? "var(--on-accent)" : "var(--text)",
             }}
           >
-            <LockIcon locked={playback.lock_vibe} />
-            <span>Lock</span>
+            <LoopIcon />
+            <span>Loop</span>
           </button>
         </div>
       </section>
@@ -281,7 +315,7 @@ export const PlayTab: React.FC<PlayTabProps> = ({
             Mood Preset
           </span>
           <span className="font-mono-readout text-[11px]" style={{ color: "var(--muted)" }}>
-            Auto-mix {playback.lock_vibe ? "Locked" : "On"}
+            {playback.loop_track ? "Looping Track" : "Auto-Mix Radio"}
           </span>
         </div>
 
@@ -306,6 +340,98 @@ export const PlayTab: React.FC<PlayTabProps> = ({
             );
           })}
         </div>
+
+        {playback.mood === "custom" && (
+          <div
+            className="mt-2.5 flex flex-col gap-2 rounded-md border p-2.5"
+            style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)" }}
+          >
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label htmlFor="play-prog-root" className="mb-1 block text-[11px]" style={{ color: "var(--muted)" }}>
+                  Key Root
+                </label>
+                <select
+                  id="play-prog-root"
+                  value={progRoot}
+                  onChange={(e) => setProgRoot(e.target.value)}
+                  className="w-full rounded border px-2 py-1 text-xs"
+                  style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", color: "var(--text)" }}
+                >
+                  {ROOTS.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="play-prog-mode" className="mb-1 block text-[11px]" style={{ color: "var(--muted)" }}>
+                  Scale Mode
+                </label>
+                <select
+                  id="play-prog-mode"
+                  value={progMode}
+                  onChange={(e) => setProgMode(e.target.value)}
+                  className="w-full rounded border px-2 py-1 text-xs"
+                  style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", color: "var(--text)" }}
+                >
+                  {MODES.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {progChords.map((ch, idx) => (
+                <select
+                  key={idx}
+                  aria-label={`Custom chord bar ${idx + 1}`}
+                  value={ch}
+                  onChange={(e) => {
+                    const next = [...progChords];
+                    next[idx] = e.target.value;
+                    setProgChords(next);
+                  }}
+                  className="font-mono-readout rounded border px-1 py-1 text-[11px]"
+                  style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", color: "var(--text)" }}
+                >
+                  {JAZZ_CHORD_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void api
+                  .setCustomProgression(progRoot, progMode, progChords)
+                  .then(async () => {
+                    await onHydrateAll();
+                    setProgStatus("Custom progression queued.");
+                    setTimeout(() => setProgStatus(null), 2200);
+                  })
+                  .catch((err) => {
+                    setProgStatus(err instanceof Error ? err.message : "Failed to apply.");
+                  });
+              }}
+              className="rounded py-1.5 text-xs font-semibold"
+              style={{ backgroundColor: "var(--accent)", color: "var(--on-accent)" }}
+            >
+              Apply Custom Chords
+            </button>
+            {progStatus && (
+              <div className="text-[11px]" style={{ color: "var(--accent)" }}>
+                {progStatus}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="mt-3 grid grid-cols-2 gap-3">
           <div>

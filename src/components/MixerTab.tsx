@@ -10,12 +10,13 @@ interface MixerTabProps {
 }
 
 const STEM_META: { key: keyof StemsConfig; label: string; note: string }[] = [
-  { key: "piano", label: "Rhodes EP", note: "Shell voicings & bell tine" },
-  { key: "bass", label: "Sub Bass", note: "Filtered root & ghost pickups" },
+  { key: "piano", label: "Rhodes EP", note: "Shell voicings, bell tine & vibrato" },
+  { key: "bass", label: "Plucked Bass", note: "Warm upright/fingered bass & pickups" },
   { key: "guitar", label: "Jazz Guitar", note: "Staggered Karplus-Strong plucks" },
-  { key: "drums", label: "Dusty Drums", note: "Laid-back pocket & hats" },
-  { key: "vinyl", label: "Vinyl Crackle", note: "Warm surface noise & pops" },
-  { key: "rain", label: "Window Rain", note: "Stereo soft rain texture" },
+  { key: "drums", label: "Lofi Drums", note: "Acoustic kit, punchy kicks & crisp hats" },
+  { key: "vinyl", label: "Vinyl Crackle", note: "Subtle stylus dust ticks & surface" },
+  { key: "rain", label: "Window Rain", note: "Layered stereo rain & droplets" },
+  { key: "typing", label: "Keyboard Typing", note: "Unique soft crunchy sound per key" },
 ];
 
 export const MixerTab: React.FC<MixerTabProps> = ({
@@ -93,7 +94,7 @@ export const MixerTab: React.FC<MixerTabProps> = ({
         style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
       >
         <div className="text-xs font-semibold" style={{ color: "var(--text)" }}>
-          Stem Channels (60ms Click-Free Ramp)
+          Stem Channels (50ms Click-Free Ramp)
         </div>
 
         <div className="flex flex-col gap-2.5">

@@ -1,5 +1,6 @@
 use crate::audio::AudioHost;
 use crate::config::save_config;
+use crate::vibe::toggle_vibe_mode;
 use crate::window::{toggle_overlay, AppControlState};
 use std::sync::atomic::Ordering;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -15,7 +16,9 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let mute_item = MenuItem::with_id(app, "mute", "Mute / Unmute", true, None::<&str>)
         .map_err(|e| e.to_string())?;
-    let lock_item = MenuItem::with_id(app, "lock_vibe", "Toggle Lock Vibe", true, None::<&str>)
+    let loop_item = MenuItem::with_id(app, "loop_track", "Toggle Loop Track", true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let vibe_item = MenuItem::with_id(app, "vibe_mode", "Toggle Vibe Mode", true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let sep = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
     let open_item = MenuItem::with_id(app, "open", "Open LofiAnywhere", true, None::<&str>)
@@ -30,7 +33,8 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
             &next_item,
             &duck_item,
             &mute_item,
-            &lock_item,
+            &loop_item,
+            &vibe_item,
             &sep,
             &open_item,
             &quit_item,
@@ -65,8 +69,13 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
                     audio.engine.lock().toggle_mute();
                     let _ = app.emit("playback:changed", ());
                 }
-                "lock_vibe" => {
-                    audio.update_config_and_sync(|c| c.lock_vibe = !c.lock_vibe);
+                "loop_track" => {
+                    audio.update_config_and_sync(|c| c.loop_track = !c.loop_track);
+                    let _ = app.emit("playback:changed", ());
+                }
+                "vibe_mode" => {
+                    let active = app.state::<AppControlState>().vibe_active.load(Ordering::Acquire);
+                    let _ = toggle_vibe_mode(app, !active);
                     let _ = app.emit("playback:changed", ());
                 }
                 "open" => {

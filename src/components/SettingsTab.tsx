@@ -14,41 +14,14 @@ interface SettingsTabProps {
   config: AppConfig;
   devices: AudioDeviceList;
   audioStatus: AudioEngineStatus;
+  vibeActive: boolean;
   onConfigChange: (next: AppConfig) => void;
+  onVibeChange: (active: boolean) => void;
   onAudioUpdated: (cfg: AppConfig, status: AudioEngineStatus, devices: AudioDeviceList) => void;
-  onHydrateAll: () => Promise<void>;
   onRecordingKeyChange: (recording: boolean) => void;
 }
 
-type SettingsSubTab = "audio" | "keys" | "look" | "chords";
-
-const ROOTS = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
-const MODES = [
-  { id: "minor", label: "Minor" },
-  { id: "major", label: "Major" },
-  { id: "dorian", label: "Dorian" },
-];
-const JAZZ_CHORD_OPTIONS = [
-  "Imaj9",
-  "Imaj7",
-  "i9",
-  "i11",
-  "ii9",
-  "ii11",
-  "ii7b5",
-  "iii9",
-  "IVmaj9",
-  "IV13",
-  "iv9",
-  "iv11",
-  "V13",
-  "V7b9",
-  "V7#9",
-  "vi9",
-  "bIIImaj9",
-  "bVImaj7",
-  "bVII13",
-];
+type SettingsSubTab = "audio" | "sessions" | "vibe" | "keys" | "look";
 
 const KEYBIND_ROWS: { key: keyof KeybindsConfig; label: string }[] = [
   { key: "toggle_overlay", label: "Overlay Toggle" },
@@ -57,7 +30,7 @@ const KEYBIND_ROWS: { key: keyof KeybindsConfig; label: string }[] = [
   { key: "next_track", label: "Next Track" },
   { key: "quick_duck", label: "Quick Duck (20%)" },
   { key: "mute", label: "Mute / Unmute" },
-  { key: "lock_vibe", label: "Lock Vibe" },
+  { key: "loop_track", label: "Loop Track" },
 ];
 
 function formatKeyCombo(e: React.KeyboardEvent): string | null {
@@ -85,9 +58,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   config,
   devices,
   audioStatus,
+  vibeActive,
   onConfigChange,
+  onVibeChange,
   onAudioUpdated,
-  onHydrateAll,
   onRecordingKeyChange,
 }) => {
   const isBrowserPreview = typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window);
@@ -95,19 +69,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     ? ((new URLSearchParams(window.location.search).get("previewSubTab") as SettingsSubTab | null) ?? "audio")
     : "audio";
   const [subTab, setSubTab] = useState<SettingsSubTab>(initialSubTab);
-  const [audioBusy, setAudioBusy] = useState(false);
+  const [streamBusy, setStreamBusy] = useState(false);
   const [audioErr, setAudioErr] = useState<string | null>(null);
   const [capturingKey, setCapturingKey] = useState<keyof KeybindsConfig | null>(null);
   const [keyErr, setKeyErr] = useState<string | null>(null);
-
-  const [progRoot, setProgRoot] = useState(config.custom_progression.root);
-  const [progMode, setProgMode] = useState(config.custom_progression.mode);
-  const [progChords, setProgChords] = useState<string[]>(
-    config.custom_progression.chords.length >= 4
-      ? config.custom_progression.chords.slice(0, 4)
-      : ["ii9", "V13", "Imaj9", "vi9"]
-  );
-  const [progStatus, setProgStatus] = useState<string | null>(null);
 
   const selectedDeviceMeta = devices.devices.find((d) =>
     config.audio_output.device_name
@@ -118,21 +83,23 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const maxCh = selectedDeviceMeta?.max_channels ?? audioStatus.channels;
   const pairCount = Math.max(1, Math.floor(maxCh / 2));
 
-  const pushAudioOutput = async (nextOut: AudioOutputConfig) => {
-    setAudioBusy(true);
+  // Only show busy spinner on actual WASAPI stream changes; DSP toggles/sliders update instantaneously.
+  const pushAudioOutput = async (nextOut: AudioOutputConfig, rebuildsStream: boolean) => {
+    if (rebuildsStream) setStreamBusy(true);
     setAudioErr(null);
+    onConfigChange({ ...config, audio_output: nextOut });
     try {
       const [cfg, status, devList] = await api.updateAudioOutput(nextOut);
       onAudioUpdated(cfg, status, devList);
     } catch (err) {
       setAudioErr(err instanceof Error ? err.message : "Failed to switch audio output.");
     } finally {
-      setAudioBusy(false);
+      if (rebuildsStream) setStreamBusy(false);
     }
   };
 
   const handleRefreshDevices = async () => {
-    setAudioBusy(true);
+    setStreamBusy(true);
     setAudioErr(null);
     try {
       const [devList, status] = await api.listAudioDevices();
@@ -140,7 +107,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     } catch (err) {
       setAudioErr(err instanceof Error ? err.message : "Could not scan audio devices.");
     } finally {
-      setAudioBusy(false);
+      setStreamBusy(false);
     }
   };
 
@@ -169,15 +136,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       <div
         role="tablist"
         aria-label="Settings sections"
-        className="grid grid-cols-4 gap-1 rounded-lg border p-1"
+        className="grid grid-cols-5 gap-1 rounded-lg border p-1"
         style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
       >
         {(
           [
             ["audio", "Audio"],
+            ["sessions", "Sessions"],
+            ["vibe", "Vibe"],
             ["keys", "Keys"],
             ["look", "Look"],
-            ["chords", "Chords"],
           ] as [SettingsSubTab, string][]
         ).map(([id, label]) => {
           const active = subTab === id;
@@ -188,7 +156,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               role="tab"
               aria-selected={active}
               onClick={() => setSubTab(id)}
-              className="rounded-md py-1 text-xs font-semibold transition-colors"
+              className="rounded-md py-1 text-[11px] font-semibold transition-colors"
               style={{
                 backgroundColor: active ? "var(--accent)" : "transparent",
                 color: active ? "var(--on-accent)" : "var(--muted)",
@@ -215,7 +183,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               <button
                 type="button"
                 onClick={() => void handleRefreshDevices()}
-                disabled={audioBusy}
+                disabled={streamBusy}
                 aria-label="Refresh audio output devices"
                 className="flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px]"
                 style={{
@@ -232,14 +200,17 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             <select
               id="output-device-select"
               value={config.audio_output.device_name ?? "__DEFAULT__"}
-              disabled={audioBusy}
+              disabled={streamBusy}
               onChange={(e) => {
                 const val = e.target.value;
-                void pushAudioOutput({
-                  ...config.audio_output,
-                  device_name: val === "__DEFAULT__" ? null : val,
-                  channel_pair: 0,
-                });
+                void pushAudioOutput(
+                  {
+                    ...config.audio_output,
+                    device_name: val === "__DEFAULT__" ? null : val,
+                    channel_pair: 0,
+                  },
+                  true
+                );
               }}
               className="w-full rounded-md border px-2 py-1.5 text-xs"
               style={{
@@ -271,12 +242,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               <select
                 id="channel-pair-select"
                 value={config.audio_output.channel_pair}
-                disabled={audioBusy}
+                disabled={streamBusy}
                 onChange={(e) =>
-                  void pushAudioOutput({
-                    ...config.audio_output,
-                    channel_pair: Number(e.target.value),
-                  })
+                  void pushAudioOutput(
+                    {
+                      ...config.audio_output,
+                      channel_pair: Number(e.target.value),
+                    },
+                    true
+                  )
                 }
                 className="w-full rounded-md border px-2 py-1.5 text-xs"
                 style={{
@@ -302,10 +276,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               <select
                 id="sample-rate-select"
                 value={config.audio_output.sample_rate ?? "auto"}
-                disabled={audioBusy}
+                disabled={streamBusy}
                 onChange={(e) => {
                   const v = e.target.value === "auto" ? null : Number(e.target.value);
-                  void pushAudioOutput({ ...config.audio_output, sample_rate: v });
+                  void pushAudioOutput({ ...config.audio_output, sample_rate: v }, true);
                 }}
                 className="w-full rounded-md border px-2 py-1.5 text-xs"
                 style={{
@@ -321,7 +295,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     : true;
                   return (
                     <option key={sr} value={sr}>
-                      {(sr / 1000).toFixed(1).replace(".0", "")} kHz{supported ? "" : " (Auto fallback)"}
+                      {(sr / 1000).toFixed(1).replace(".0", "")} kHz{supported ? "" : " (Fallback)"}
                     </option>
                   );
                 })}
@@ -335,10 +309,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               <select
                 id="buffer-size-select"
                 value={config.audio_output.buffer_size ?? "auto"}
-                disabled={audioBusy}
+                disabled={streamBusy}
                 onChange={(e) => {
                   const v = e.target.value === "auto" ? null : Number(e.target.value);
-                  void pushAudioOutput({ ...config.audio_output, buffer_size: v });
+                  void pushAudioOutput({ ...config.audio_output, buffer_size: v }, true);
                 }}
                 className="w-full rounded-md border px-2 py-1.5 text-xs"
                 style={{
@@ -375,10 +349,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               aria-checked={config.audio_output.mono_audio}
               aria-label="Mono audio"
               onClick={() =>
-                void pushAudioOutput({
-                  ...config.audio_output,
-                  mono_audio: !config.audio_output.mono_audio,
-                })
+                void pushAudioOutput(
+                  {
+                    ...config.audio_output,
+                    mono_audio: !config.audio_output.mono_audio,
+                  },
+                  false
+                )
               }
               className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors"
               style={{
@@ -415,10 +392,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               aria-checked={config.audio_output.basic_limiter}
               aria-label="Basic limiter"
               onClick={() =>
-                void pushAudioOutput({
-                  ...config.audio_output,
-                  basic_limiter: !config.audio_output.basic_limiter,
-                })
+                void pushAudioOutput(
+                  {
+                    ...config.audio_output,
+                    basic_limiter: !config.audio_output.basic_limiter,
+                  },
+                  false
+                )
               }
               className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors"
               style={{
@@ -458,7 +438,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 value={Math.round(config.audio_output.stereo_width * 100)}
                 onChange={(e) => {
                   const w = Number(e.target.value) / 100;
-                  void pushAudioOutput({ ...config.audio_output, stereo_width: w });
+                  void pushAudioOutput({ ...config.audio_output, stereo_width: w }, false);
                 }}
                 className="lofi-slider w-full"
               />
@@ -483,7 +463,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 value={config.audio_output.output_trim_db}
                 onChange={(e) => {
                   const db = Number(e.target.value);
-                  void pushAudioOutput({ ...config.audio_output, output_trim_db: db });
+                  void pushAudioOutput({ ...config.audio_output, output_trim_db: db }, false);
                 }}
                 className="lofi-slider w-full"
               />
@@ -495,14 +475,272 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             className="rounded border px-2 py-1.5 font-mono-readout text-[11px]"
             style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)", color: "var(--muted)" }}
           >
-            <div>
-              Active: {audioStatus.sample_rate} Hz · {audioStatus.channels}ch · {audioStatus.buffer_size_label}
+            <div className="truncate">
+              {audioStatus.active_device_name} ({audioStatus.sample_rate} Hz · {audioStatus.channels}ch · {audioStatus.buffer_size_label})
             </div>
             {(audioErr || audioStatus.fallback_warning) && (
               <div className="mt-1 font-sans" style={{ color: "var(--danger)" }}>
                 {audioErr ?? audioStatus.fallback_warning}
               </div>
             )}
+          </div>
+        </section>
+      )}
+
+      {/* SESSION RECORDING & EXPORT PREFERENCES */}
+      {subTab === "sessions" && (
+        <section
+          aria-label="Session export settings"
+          className="flex flex-col gap-3 rounded-lg border p-3"
+          style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+        >
+          <div>
+            <div className="mb-1 flex items-center justify-between">
+              <label htmlFor="sessions-dir-input" className="text-xs font-semibold" style={{ color: "var(--text)" }}>
+                Default Export Folder
+              </label>
+              <button
+                type="button"
+                onClick={() => void api.revealInExplorer(config.sessions.output_dir)}
+                className="text-[11px] font-medium underline-offset-2 hover:underline"
+                style={{ color: "var(--muted)" }}
+              >
+                Open Folder
+              </button>
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                id="sessions-dir-input"
+                type="text"
+                readOnly
+                value={config.sessions.output_dir}
+                className="font-mono-readout min-w-0 flex-1 rounded-md border px-2 py-1.5 text-[11px]"
+                style={{
+                  backgroundColor: "var(--bg)",
+                  borderColor: "var(--border)",
+                  color: "var(--text)",
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  void api.pickSessionsFolder(config.sessions.output_dir).then((dir) => {
+                    if (!dir) return;
+                    const next = { ...config.sessions, output_dir: dir };
+                    onConfigChange({ ...config, sessions: next });
+                    void api.updateSessionsConfig(next).then(onConfigChange);
+                  });
+                }}
+                className="rounded-md border px-2.5 py-1.5 text-xs font-medium"
+                style={{
+                  backgroundColor: "var(--raised)",
+                  borderColor: "var(--border)",
+                  color: "var(--text)",
+                }}
+              >
+                Browse
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="session-format-select" className="mb-1 block text-xs font-semibold" style={{ color: "var(--text)" }}>
+              Default Export Format
+            </label>
+            <select
+              id="session-format-select"
+              value={config.sessions.default_format}
+              onChange={(e) => {
+                const next = { ...config.sessions, default_format: e.target.value };
+                onConfigChange({ ...config, sessions: next });
+                void api.updateSessionsConfig(next).then(onConfigChange);
+              }}
+              className="w-full rounded-md border px-2 py-1.5 text-xs"
+              style={{
+                backgroundColor: "var(--bg)",
+                borderColor: "var(--border)",
+                color: "var(--text)",
+              }}
+            >
+              <option value="flac">FLAC (Lossless, Recommended)</option>
+              <option value="mp3">MP3 (320 kbps Stereo)</option>
+              <option value="ogg">OGG (Vorbis Stereo)</option>
+              <option value="m4a">M4A (AAC Stereo)</option>
+            </select>
+          </div>
+
+          <div
+            className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-2"
+            style={{ backgroundColor: "var(--raised)", borderColor: "var(--border)" }}
+          >
+            <div>
+              <div className="text-xs font-medium" style={{ color: "var(--text)" }}>
+                Ask me where to export each time
+              </div>
+              <div className="text-[11px]" style={{ color: "var(--muted)" }}>
+                Opens Windows Save dialog when stopping a recording.
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={config.sessions.ask_where_to_save}
+              aria-label="Ask me where to export each time"
+              onClick={() => {
+                const next = {
+                  ...config.sessions,
+                  ask_where_to_save: !config.sessions.ask_where_to_save,
+                };
+                onConfigChange({ ...config, sessions: next });
+                void api.updateSessionsConfig(next).then(onConfigChange);
+              }}
+              className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors"
+              style={{
+                backgroundColor: config.sessions.ask_where_to_save ? "var(--accent)" : "var(--bg)",
+                borderColor: config.sessions.ask_where_to_save ? "var(--accent)" : "var(--border)",
+              }}
+            >
+              <span
+                className="inline-block h-3.5 w-3.5 rounded-full transition-transform"
+                style={{
+                  backgroundColor: config.sessions.ask_where_to_save ? "var(--on-accent)" : "var(--muted)",
+                  transform: config.sessions.ask_where_to_save ? "translateX(17px)" : "translateX(2px)",
+                }}
+              />
+            </button>
+          </div>
+
+          <p className="text-[11px]" style={{ color: "var(--muted)" }}>
+            Files are named Untitled Session YYYY-MM-DD HH-MM-SS using the session recording date and export time.
+          </p>
+        </section>
+      )}
+
+      {/* VIBE MODE VISUALS & GPU ACCELERATION */}
+      {subTab === "vibe" && (
+        <section
+          aria-label="Vibe Mode visual settings"
+          className="flex flex-col gap-3 rounded-lg border p-3"
+          style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+        >
+          <div
+            className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-2"
+            style={{ backgroundColor: "var(--raised)", borderColor: "var(--border)" }}
+          >
+            <div>
+              <div className="text-xs font-medium" style={{ color: "var(--text)" }}>
+                Vibe Mode Overlay
+              </div>
+              <div className="text-[11px]" style={{ color: "var(--muted)" }}>
+                Click-through center oscilloscope, fireflies, and warm embers.
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={vibeActive}
+              aria-label="Toggle Vibe Mode"
+              onClick={() => void api.toggleVibe(!vibeActive).then(onVibeChange)}
+              className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors"
+              style={{
+                backgroundColor: vibeActive ? "var(--accent)" : "var(--bg)",
+                borderColor: vibeActive ? "var(--accent)" : "var(--border)",
+              }}
+            >
+              <span
+                className="inline-block h-3.5 w-3.5 rounded-full transition-transform"
+                style={{
+                  backgroundColor: vibeActive ? "var(--on-accent)" : "var(--muted)",
+                  transform: vibeActive ? "translateX(17px)" : "translateX(2px)",
+                }}
+              />
+            </button>
+          </div>
+
+          <div
+            className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-2"
+            style={{ backgroundColor: "var(--raised)", borderColor: "var(--border)" }}
+          >
+            <div>
+              <div className="text-xs font-medium" style={{ color: "var(--text)" }}>
+                Graphics Acceleration (Dedicated GPU)
+              </div>
+              <div className="text-[11px]" style={{ color: "var(--muted)" }}>
+                Uses your dedicated GPU for smooth WebGL2 glow. Disable during heavy games.
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={config.vibe.hw_accel}
+              aria-label="Graphics Acceleration"
+              onClick={() => {
+                const next = { ...config.vibe, hw_accel: !config.vibe.hw_accel };
+                onConfigChange({ ...config, vibe: next });
+                void api.updateVibeSettings(next).then(onConfigChange);
+              }}
+              className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors"
+              style={{
+                backgroundColor: config.vibe.hw_accel ? "var(--accent)" : "var(--bg)",
+                borderColor: config.vibe.hw_accel ? "var(--accent)" : "var(--border)",
+              }}
+            >
+              <span
+                className="inline-block h-3.5 w-3.5 rounded-full transition-transform"
+                style={{
+                  backgroundColor: config.vibe.hw_accel ? "var(--on-accent)" : "var(--muted)",
+                  transform: config.vibe.hw_accel ? "translateX(17px)" : "translateX(2px)",
+                }}
+              />
+            </button>
+          </div>
+
+          <div>
+            <label htmlFor="vibe-layer-select" className="mb-1 block text-xs font-medium" style={{ color: "var(--muted)" }}>
+              Vibe Layer Placement
+            </label>
+            <select
+              id="vibe-layer-select"
+              value={config.vibe.layer}
+              onChange={(e) => {
+                const next = { ...config.vibe, layer: e.target.value };
+                onConfigChange({ ...config, vibe: next });
+                void api.updateVibeSettings(next).then(onConfigChange);
+              }}
+              className="w-full rounded-md border px-2 py-1.5 text-xs"
+              style={{
+                backgroundColor: "var(--bg)",
+                borderColor: "var(--border)",
+                color: "var(--text)",
+              }}
+            >
+              <option value="top">Always on Top (Desktop + Games)</option>
+              <option value="desktop">Behind Windows (Desktop Wallpaper)</option>
+            </select>
+          </div>
+
+          <div>
+            <div className="mb-1 flex justify-between text-xs">
+              <label htmlFor="vibe-opacity-slider" style={{ color: "var(--muted)" }}>
+                Visual Subtlety / Opacity
+              </label>
+              <span className="font-mono-readout" style={{ color: "var(--text)" }}>
+                {Math.round(config.vibe.opacity * 100)}%
+              </span>
+            </div>
+            <input
+              id="vibe-opacity-slider"
+              type="range"
+              min={15}
+              max={100}
+              value={Math.round(config.vibe.opacity * 100)}
+              onChange={(e) => {
+                const next = { ...config.vibe, opacity: Number(e.target.value) / 100 };
+                onConfigChange({ ...config, vibe: next });
+                void api.updateVibeSettings(next).then(onConfigChange);
+              }}
+              className="lofi-slider w-full"
+            />
           </div>
         </section>
       )}
@@ -619,12 +857,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     aria-pressed={selected}
                     onClick={() =>
                       void api
-                        .updateAppearance(
-                          t.id,
-                          config.pin_window,
-                          config.webview_unload_secs,
-                          config.session_timer_mins
-                        )
+                        .updateAppearance(t.id, config.pin_window, config.webview_unload_secs)
                         .then(onConfigChange)
                     }
                     className="flex items-center justify-between rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors"
@@ -668,12 +901,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               aria-label="Pin overlay window"
               onClick={() =>
                 void api
-                  .updateAppearance(
-                    config.theme,
-                    !config.pin_window,
-                    config.webview_unload_secs,
-                    config.session_timer_mins
-                  )
+                  .updateAppearance(config.theme, !config.pin_window, config.webview_unload_secs)
                   .then(onConfigChange)
               }
               className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors"
@@ -692,191 +920,31 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label htmlFor="ram-sleep-select" className="mb-1 block text-xs font-medium" style={{ color: "var(--muted)" }}>
-                Low-RAM UI Sleep
-              </label>
-              <select
-                id="ram-sleep-select"
-                value={config.webview_unload_secs}
-                onChange={(e) =>
-                  void api
-                    .updateAppearance(
-                      config.theme,
-                      config.pin_window,
-                      Number(e.target.value),
-                      config.session_timer_mins
-                    )
-                    .then(onConfigChange)
-                }
-                className="w-full rounded-md border px-2 py-1.5 text-xs"
-                style={{
-                  backgroundColor: "var(--bg)",
-                  borderColor: "var(--border)",
-                  color: "var(--text)",
-                }}
-              >
-                <option value={5}>5s (Lowest RAM)</option>
-                <option value={15}>15s (Balanced)</option>
-                <option value={60}>60s (Relaxed)</option>
-                <option value={0}>Keep UI Warm</option>
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="timer-mins-select" className="mb-1 block text-xs font-medium" style={{ color: "var(--muted)" }}>
-                Session Timer
-              </label>
-              <select
-                id="timer-mins-select"
-                value={config.session_timer_mins}
-                onChange={(e) =>
-                  void api
-                    .updateAppearance(
-                      config.theme,
-                      config.pin_window,
-                      config.webview_unload_secs,
-                      Number(e.target.value)
-                    )
-                    .then(onConfigChange)
-                }
-                className="w-full rounded-md border px-2 py-1.5 text-xs"
-                style={{
-                  backgroundColor: "var(--bg)",
-                  borderColor: "var(--border)",
-                  color: "var(--text)",
-                }}
-              >
-                <option value={15}>15 min</option>
-                <option value={25}>25 min</option>
-                <option value={45}>45 min</option>
-                <option value={60}>60 min</option>
-              </select>
-            </div>
+          <div>
+            <label htmlFor="ram-sleep-select" className="mb-1 block text-xs font-medium" style={{ color: "var(--muted)" }}>
+              Low-RAM UI Sleep
+            </label>
+            <select
+              id="ram-sleep-select"
+              value={config.webview_unload_secs}
+              onChange={(e) =>
+                void api
+                  .updateAppearance(config.theme, config.pin_window, Number(e.target.value))
+                  .then(onConfigChange)
+              }
+              className="w-full rounded-md border px-2 py-1.5 text-xs"
+              style={{
+                backgroundColor: "var(--bg)",
+                borderColor: "var(--border)",
+                color: "var(--text)",
+              }}
+            >
+              <option value={5}>5s (Lowest RAM)</option>
+              <option value={15}>15s (Balanced)</option>
+              <option value={60}>60s (Relaxed)</option>
+              <option value={0}>Keep UI Warm</option>
+            </select>
           </div>
-        </section>
-      )}
-
-      {/* CUSTOM CHORD PROGRESSION BUILDER */}
-      {subTab === "chords" && (
-        <section
-          aria-label="Custom chord progression builder"
-          className="flex flex-col gap-3 rounded-lg border p-3"
-          style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
-        >
-          <p className="text-[11px]" style={{ color: "var(--muted)" }}>
-            Build a 4-bar jazz progression using automatic rootless shell voice leading.
-          </p>
-
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label htmlFor="prog-root" className="mb-1 block text-xs font-medium" style={{ color: "var(--muted)" }}>
-                Key Root
-              </label>
-              <select
-                id="prog-root"
-                value={progRoot}
-                onChange={(e) => setProgRoot(e.target.value)}
-                className="w-full rounded-md border px-2 py-1.5 text-xs"
-                style={{
-                  backgroundColor: "var(--bg)",
-                  borderColor: "var(--border)",
-                  color: "var(--text)",
-                }}
-              >
-                {ROOTS.map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="prog-mode" className="mb-1 block text-xs font-medium" style={{ color: "var(--muted)" }}>
-                Scale Mode
-              </label>
-              <select
-                id="prog-mode"
-                value={progMode}
-                onChange={(e) => setProgMode(e.target.value)}
-                className="w-full rounded-md border px-2 py-1.5 text-xs"
-                style={{
-                  backgroundColor: "var(--bg)",
-                  borderColor: "var(--border)",
-                  color: "var(--text)",
-                }}
-              >
-                {MODES.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            {progChords.map((chord, idx) => (
-              <div key={idx}>
-                <label
-                  htmlFor={`chord-slot-${idx}`}
-                  className="mb-1 block text-[11px]"
-                  style={{ color: "var(--muted)" }}
-                >
-                  Bar {idx + 1}
-                </label>
-                <select
-                  id={`chord-slot-${idx}`}
-                  value={chord}
-                  onChange={(e) => {
-                    const next = [...progChords];
-                    next[idx] = e.target.value;
-                    setProgChords(next);
-                  }}
-                  className="font-mono-readout w-full rounded-md border px-2 py-1.5 text-xs"
-                  style={{
-                    backgroundColor: "var(--bg)",
-                    borderColor: "var(--border)",
-                    color: "var(--text)",
-                  }}
-                >
-                  {JAZZ_CHORD_OPTIONS.map((opt) => (
-                    <option key={opt} value={opt}>
-                      {opt}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              void api
-                .setCustomProgression(progRoot, progMode, progChords)
-                .then(async () => {
-                  await onHydrateAll();
-                  setProgStatus("Queued smoothly on next bar downbeat.");
-                  setTimeout(() => setProgStatus(null), 2400);
-                })
-                .catch((err) => {
-                  setProgStatus(err instanceof Error ? err.message : "Failed to apply chords.");
-                });
-            }}
-            className="rounded-md py-2 text-xs font-semibold transition-opacity hover:opacity-90"
-            style={{ backgroundColor: "var(--accent)", color: "var(--on-accent)" }}
-          >
-            Apply Custom Progression
-          </button>
-
-          {progStatus && (
-            <div className="text-[11px] font-medium" style={{ color: "var(--accent)" }}>
-              {progStatus}
-            </div>
-          )}
         </section>
       )}
     </div>

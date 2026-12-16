@@ -41,14 +41,18 @@ export const NextIcon: React.FC<IconProps> = ({ className = "w-4 h-4" }) => (
   </svg>
 );
 
-export const LockIcon: React.FC<IconProps & { locked: boolean }> = ({ className = "w-3.5 h-3.5", locked }) => (
+export const LoopIcon: React.FC<IconProps> = ({ className = "w-3.5 h-3.5" }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <path d="M17 2L21 6L17 10" />
+    <path d="M3 11V9A4 4 0 0 1 7 5H21" />
+    <path d="M7 22L3 18L7 14" />
+    <path d="M21 13V15A4 4 0 0 1 17 19H3" />
+  </svg>
+);
+
+export const VibeWaveIcon: React.FC<IconProps> = ({ className = "w-3.5 h-3.5" }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
-    <rect x="4.5" y="11" width="15" height="9.5" rx="2" />
-    {locked ? (
-      <path d="M8 11V7.5C8 5.29 9.79 3.5 12 3.5C14.21 3.5 16 5.29 16 7.5V11" />
-    ) : (
-      <path d="M8 11V7.5C8 5.29 9.79 3.5 12 3.5C13.85 3.5 15.4 4.75 15.86 6.45" />
-    )}
+    <path d="M2 12H5.5L8 7L11 17L14.5 9L17 14L19 12H22" />
   </svg>
 );
 

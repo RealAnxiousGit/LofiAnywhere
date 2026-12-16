@@ -3,6 +3,7 @@ use crate::config::{AppConfig, AudioOutputConfig};
 use std::f32::consts::TAU;
 
 pub const VISUALIZER_BINS: usize = 32;
+pub const OSCILLOSCOPE_LEN: usize = 128;
 
 /// Master DSP chain implementing sidechain glue, tape wobble, warmth, 5-band EQ, width/mono, and optional limiter.
 pub struct MasterDsp {
@@ -14,6 +15,7 @@ pub struct MasterDsp {
     pub drums_gain: SmoothedParam,
     pub vinyl_gain: SmoothedParam,
     pub rain_gain: SmoothedParam,
+    pub typing_gain: SmoothedParam,
     // Master level controls
     pub master_gain: SmoothedParam,
     pub play_gain: SmoothedParam,
@@ -44,9 +46,12 @@ pub struct MasterDsp {
     mono_audio: bool,
     basic_limiter: bool,
     limiter_env: f32,
-    // Lock-free-friendly visualizer snapshot (updated every frame)
+    // Visualizer & Oscilloscope taps
     vis_bins: [f32; VISUALIZER_BINS],
     vis_filters: [f32; VISUALIZER_BINS],
+    osc_ring: [f32; OSCILLOSCOPE_LEN],
+    osc_pos: usize,
+    osc_downsample: usize,
 }
 
 impl MasterDsp {
@@ -61,6 +66,7 @@ impl MasterDsp {
             drums_gain: SmoothedParam::new(0.0, sr, 50.0),
             vinyl_gain: SmoothedParam::new(0.0, sr, 50.0),
             rain_gain: SmoothedParam::new(0.0, sr, 50.0),
+            typing_gain: SmoothedParam::new(0.0, sr, 40.0),
             master_gain: SmoothedParam::new(cfg.master_volume, sr, 50.0),
             play_gain: SmoothedParam::new(1.0, sr, 45.0),
             trim_gain: SmoothedParam::new(db_to_lin(cfg.audio_output.output_trim_db), sr, 45.0),
@@ -87,6 +93,9 @@ impl MasterDsp {
             limiter_env: 0.0,
             vis_bins: [0.0; VISUALIZER_BINS],
             vis_filters: [0.0; VISUALIZER_BINS],
+            osc_ring: [0.0; OSCILLOSCOPE_LEN],
+            osc_pos: 0,
+            osc_downsample: 0,
         };
         dsp.apply_config(cfg, false, false);
         dsp
@@ -111,6 +120,7 @@ impl MasterDsp {
             &mut self.drums_gain,
             &mut self.vinyl_gain,
             &mut self.rain_gain,
+            &mut self.typing_gain,
             &mut self.master_gain,
             &mut self.play_gain,
             &mut self.trim_gain,
@@ -158,6 +168,8 @@ impl MasterDsp {
             .set_target(if cfg.stems.vinyl.enabled { cfg.stems.vinyl.volume } else { 0.0 });
         self.rain_gain
             .set_target(if cfg.stems.rain.enabled { cfg.stems.rain.volume } else { 0.0 });
+        self.typing_gain
+            .set_target(if cfg.stems.typing.enabled { cfg.stems.typing.volume } else { 0.0 });
 
         let target_master = if muted {
             0.0
@@ -200,10 +212,6 @@ impl MasterDsp {
         self.bridge_target_hz = hz.clamp(950.0, 18000.0);
     }
 
-    pub fn snap_for_test(&mut self) {
-        self.piano_gain.snap(self.piano_gain.current());
-    }
-
     #[inline]
     pub fn process_frame(
         &mut self,
@@ -214,6 +222,7 @@ impl MasterDsp {
         kick_sc: f32,
         vinyl: (f32, f32),
         rain: (f32, f32),
+        typing: (f32, f32),
         vis_sample_idx: usize,
     ) -> (f32, f32) {
         let g_piano = self.piano_gain.next();
@@ -222,6 +231,7 @@ impl MasterDsp {
         let g_drums = self.drums_gain.next();
         let g_vinyl = self.vinyl_gain.next();
         let g_rain = self.rain_gain.next();
+        let g_typing = self.typing_gain.next();
         let g_master = self.master_gain.next();
         let g_play = self.play_gain.next();
         let g_trim = self.trim_gain.next();
@@ -230,25 +240,23 @@ impl MasterDsp {
         let warmth = self.warmth.next();
         let width = self.stereo_width.next();
 
-        // Subtle sidechain ducking on chords/bass when kick hits (attack 25ms, release 80ms)
         let sc_coeff = if kick_sc > self.glue_env {
             1.0 - (-1.0 / (0.025 * self.sr)).exp()
         } else {
             1.0 - (-1.0 / (0.080 * self.sr)).exp()
         };
         self.glue_env += (kick_sc - self.glue_env) * sc_coeff;
-        let duck_factor = (1.0 - (self.glue_env * 0.24)).clamp(0.72, 1.0);
+        let duck_factor = (1.0 - (self.glue_env * 0.22)).clamp(0.74, 1.0);
 
-        let music_l = (piano.0 * g_piano + guitar.0 * g_guitar + bass.0 * g_bass * 0.92) * duck_factor
+        let music_l = (piano.0 * g_piano + guitar.0 * g_guitar + bass.0 * g_bass * 0.94) * duck_factor
             + drums.0 * g_drums;
-        let music_r = (piano.1 * g_piano + guitar.1 * g_guitar + bass.1 * g_bass * 0.92) * duck_factor
+        let music_r = (piano.1 * g_piano + guitar.1 * g_guitar + bass.1 * g_bass * 0.94) * duck_factor
             + drums.1 * g_drums;
 
-        // Gentle soft-knee bus glue compression (ratio ~3:1 above threshold 0.65)
         let peak_m = music_l.abs().max(music_r.abs());
-        let glue_comp = if peak_m > 0.65 {
-            let over = peak_m - 0.65;
-            (0.65 + over / 3.0) / peak_m
+        let glue_comp = if peak_m > 0.70 {
+            let over = peak_m - 0.70;
+            (0.70 + over / 3.0) / peak_m
         } else {
             1.0
         };
@@ -256,7 +264,6 @@ impl MasterDsp {
         let mut l = music_l * glue_comp + vinyl.0 * g_vinyl + rain.0 * g_rain;
         let mut r = music_r * glue_comp + vinyl.1 * g_vinyl + rain.1 * g_rain;
 
-        // Tape wobble: dual asynchronous LFOs (0.3Hz wow + 4.5Hz flutter) modulating a ~10ms delay line
         let dlen = self.delay_l.len().max(16);
         self.delay_l[self.delay_pos] = l;
         self.delay_r[self.delay_pos] = r;
@@ -275,11 +282,9 @@ impl MasterDsp {
         }
         self.delay_pos = (self.delay_pos + 1) % dlen;
 
-        // Warmth saturation
-        l = soft_clip(l, warmth * 0.75);
-        r = soft_clip(r, warmth * 0.75);
+        l = soft_clip(l, warmth * 0.65);
+        r = soft_clip(r, warmth * 0.65);
 
-        // Auto-mix bridge lowpass sweep + master LPF
         self.lpf_tick = self.lpf_tick.wrapping_add(1);
         if (self.lpf_tick & 31) == 0 && (self.bridge_lpf_hz - self.bridge_target_hz).abs() > 4.0 {
             self.bridge_lpf_hz += (self.bridge_target_hz - self.bridge_lpf_hz) * 0.018;
@@ -289,24 +294,20 @@ impl MasterDsp {
         (l, r) = self.master_lpf.process(l, r);
         (l, r) = self.bridge_lpf.process(l, r);
 
-        // 5-band EQ
         for eq in &mut self.eq_filters {
             (l, r) = eq.process(l, r);
         }
 
-        // Master gain, play/pause fade, output trim, and rewind/track transition gain
-        let gain = g_master * g_play * g_trim * g_trans;
-        l *= gain;
-        r *= gain;
+        // Apply play/pause fade to the musical bed, then mix keyboard typing sounds cleanly so typing still works when paused
+        let music_gain = g_play * g_trans;
+        l = (l * music_gain + typing.0 * g_typing) * g_master * g_trim;
+        r = (r * music_gain + typing.1 * g_typing) * g_master * g_trim;
 
-        // Stereo width or Mono downmix
         (l, r) = apply_width_or_mono(l, r, width, self.mono_audio);
-
-        // Basic Limiter (-0.5 dBFS ceiling = 0.944)
         (l, r) = apply_basic_limiter(l, r, self.basic_limiter, &mut self.limiter_env, self.sr);
 
-        // Feed lightweight visualizer envelope tap
-        let mono_abs = ((l + r) * 0.5).abs();
+        let mono = (l + r) * 0.5;
+        let mono_abs = mono.abs();
         let bin = vis_sample_idx & (VISUALIZER_BINS - 1);
         self.vis_filters[bin] = self.vis_filters[bin] * 0.85 + mono_abs * 0.15;
         let peak = (self.vis_filters[bin] * 2.4).clamp(0.0, 1.0);
@@ -316,11 +317,26 @@ impl MasterDsp {
             self.vis_bins[bin] *= 0.9992;
         }
 
+        // Downsampled 128-point oscilloscope waveform (~6kHz capture rate = ~21ms window)
+        self.osc_downsample = self.osc_downsample.wrapping_add(1);
+        if (self.osc_downsample & 7) == 0 {
+            self.osc_ring[self.osc_pos] = mono.clamp(-1.0, 1.0);
+            self.osc_pos = (self.osc_pos + 1) % OSCILLOSCOPE_LEN;
+        }
+
         (l, r)
     }
 
     pub fn visualizer_snapshot(&self) -> [f32; VISUALIZER_BINS] {
         self.vis_bins
+    }
+
+    pub fn oscilloscope_snapshot(&self) -> [f32; OSCILLOSCOPE_LEN] {
+        let mut out = [0.0_f32; OSCILLOSCOPE_LEN];
+        for i in 0..OSCILLOSCOPE_LEN {
+            out[i] = self.osc_ring[(self.osc_pos + i) % OSCILLOSCOPE_LEN];
+        }
+        out
     }
 }
 
@@ -364,7 +380,7 @@ pub fn apply_basic_limiter(
         return (l, r);
     }
 
-    const CEILING: f32 = 0.944; // -0.5 dBFS
+    const CEILING: f32 = 0.944;
     let peak = l.abs().max(r.abs());
     let coeff = if peak > *env {
         1.0 - (-1.0 / (0.001 * sr.max(8000.0))).exp()
@@ -378,7 +394,6 @@ pub fn apply_basic_limiter(
         l *= g;
         r *= g;
     }
-    // Hard safety guard only in limiter-on mode
     (l.clamp(-0.98, 0.98), r.clamp(-0.98, 0.98))
 }
 
@@ -418,11 +433,7 @@ mod tests {
         for _ in 0..300 {
             limited = apply_basic_limiter(2.0, -2.0, true, &mut env, sr);
         }
-        assert!(
-            limited.0.abs() <= 0.98 && limited.1.abs() <= 0.98,
-            "Limiter failed to clamp: {:?}",
-            limited
-        );
+        assert!(limited.0.abs() <= 0.98 && limited.1.abs() <= 0.98);
 
         let mut env_off = 0.0;
         let bypassed = apply_basic_limiter(2.0, -2.0, false, &mut env_off, sr);

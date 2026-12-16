@@ -12,7 +12,7 @@ pub enum HotkeyAction {
     NextTrack,
     QuickDuck,
     Mute,
-    LockVibe,
+    LoopTrack,
 }
 
 fn dispatch_action(app: &AppHandle, action: HotkeyAction) {
@@ -39,8 +39,8 @@ fn dispatch_action(app: &AppHandle, action: HotkeyAction) {
             audio.engine.lock().toggle_mute();
             let _ = app.emit("playback:changed", ());
         }
-        HotkeyAction::LockVibe => {
-            audio.update_config_and_sync(|c| c.lock_vibe = !c.lock_vibe);
+        HotkeyAction::LoopTrack => {
+            audio.update_config_and_sync(|c| c.loop_track = !c.loop_track);
             let _ = app.emit("playback:changed", ());
         }
     }
@@ -61,7 +61,7 @@ pub fn sync_hotkeys(app: &AppHandle, keybinds: &KeybindsConfig) -> Result<(), St
         (keybinds.next_track.as_deref(), HotkeyAction::NextTrack, "Next Track"),
         (keybinds.quick_duck.as_deref(), HotkeyAction::QuickDuck, "Quick Duck"),
         (keybinds.mute.as_deref(), HotkeyAction::Mute, "Mute"),
-        (keybinds.lock_vibe.as_deref(), HotkeyAction::LockVibe, "Lock Vibe"),
+        (keybinds.loop_track.as_deref(), HotkeyAction::LoopTrack, "Loop Track"),
     ];
 
     for (maybe_combo, action, label) in entries {

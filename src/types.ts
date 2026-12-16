@@ -12,6 +12,7 @@ export interface StemsConfig {
   drums: StemConfig;
   vinyl: StemConfig;
   rain: StemConfig;
+  typing: StemConfig;
 }
 
 export interface CustomProgressionConfig {
@@ -39,14 +40,26 @@ export interface KeybindsConfig {
   next_track: string | null;
   quick_duck: string | null;
   mute: string | null;
-  lock_vibe: string | null;
+  loop_track: string | null;
+}
+
+export interface SessionsConfig {
+  output_dir: string;
+  default_format: "flac" | "mp3" | "ogg" | "m4a" | string;
+  ask_where_to_save: boolean;
+}
+
+export interface VibeModeConfig {
+  hw_accel: boolean;
+  layer: "top" | "desktop" | string;
+  opacity: number;
 }
 
 export interface AppConfig {
   theme: VibeThemeId;
   pin_window: boolean;
   webview_unload_secs: number;
-  lock_vibe: boolean;
+  loop_track: boolean;
   mood: string;
   bpm: number;
   swing: number;
@@ -58,19 +71,22 @@ export interface AppConfig {
   tape_wobble: number;
   warmth: number;
   master_lpf_hz: number;
+  rhodes_vibrato: number;
   custom_progression: CustomProgressionConfig;
   audio_output: AudioOutputConfig;
   keybinds: KeybindsConfig;
-  session_timer_mins: number;
+  sessions: SessionsConfig;
+  vibe: VibeModeConfig;
 }
 
 export interface PlaybackSnapshot {
   is_playing: boolean;
   is_ducked: boolean;
   is_muted: boolean;
-  lock_vibe: boolean;
+  loop_track: boolean;
   mood: string;
   key_label: string;
+  time_signature: string;
   bpm: number;
   swing: number;
   current_chord: string;
@@ -113,6 +129,19 @@ export interface InitialStatePayload {
   playback: PlaybackSnapshot;
   audio_status: AudioEngineStatus;
   devices: AudioDeviceList;
+  vibe_active: boolean;
+  recording: boolean;
+  recording_secs: number;
+}
+
+export interface RecordingStatusPayload {
+  recording: boolean;
+  elapsed_secs: number;
+}
+
+export interface PreparedExportPayload {
+  suggested_path: string;
+  ask_where_to_save: boolean;
 }
 
 export interface ThemeMeta {

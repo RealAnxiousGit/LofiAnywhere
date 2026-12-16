@@ -1,20 +1,30 @@
 use crate::audio::AudioHost;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
 pub const PANEL_WIDTH: f64 = 360.0;
-pub const PANEL_HEIGHT: f64 = 520.0;
+pub const PANEL_HEIGHT: f64 = 532.0;
+
+static CLOCK_START: OnceLock<Instant> = OnceLock::new();
+
+fn monotonic_ms() -> u64 {
+    let start = CLOCK_START.get_or_init(Instant::now);
+    start.elapsed().as_millis() as u64
+}
 
 pub struct AppControlState {
     pub should_quit: AtomicBool,
     pub overlay_visible: AtomicBool,
     pub is_recording_keybind: AtomicBool,
     pub sleep_gen: AtomicU64,
+    pub opened_at_ms: AtomicU64,
+    pub vibe_active: AtomicBool,
     pub registered_shortcuts: Mutex<Vec<String>>,
 }
 
@@ -25,6 +35,8 @@ impl AppControlState {
             overlay_visible: AtomicBool::new(false),
             is_recording_keybind: AtomicBool::new(false),
             sleep_gen: AtomicU64::new(0),
+            opened_at_ms: AtomicU64::new(0),
+            vibe_active: AtomicBool::new(false),
             registered_shortcuts: Mutex::new(Vec::new()),
         }
     }
@@ -56,6 +68,11 @@ pub fn attach_window_events(app: AppHandle, win: &WebviewWindow) {
             if !ctrl.overlay_visible.load(Ordering::Acquire) {
                 return;
             }
+            // Ignore initial Windows/WebView2 focus settlement immediately after opening.
+            let elapsed = monotonic_ms().saturating_sub(ctrl.opened_at_ms.load(Ordering::Acquire));
+            if elapsed < 450 {
+                return;
+            }
             if ctrl.is_recording_keybind.load(Ordering::Acquire) {
                 return;
             }
@@ -82,7 +99,6 @@ fn position_window(win: &WebviewWindow, centered: bool) {
                 mon_pos.y + (mon_size.height as i32 - h_phys) / 2,
             )
         } else {
-            // Near system tray (bottom-right with 12px margin above taskbar)
             let work = mon.work_area();
             let margin = (12.0 * scale).round() as i32;
             (
@@ -96,14 +112,15 @@ fn position_window(win: &WebviewWindow, centered: bool) {
 
 pub fn open_overlay(app: &AppHandle, centered: bool) {
     let ctrl = app.state::<AppControlState>();
-    // Cancel any pending low-RAM WebView unload timer.
     ctrl.sleep_gen.fetch_add(1, Ordering::AcqRel);
+    ctrl.opened_at_ms.store(monotonic_ms(), Ordering::Release);
 
     if let Ok(win) = ensure_window(app) {
+        let _ = win.unminimize();
         position_window(&win, centered);
+        ctrl.overlay_visible.store(true, Ordering::Release);
         let _ = win.show();
         let _ = win.set_focus();
-        ctrl.overlay_visible.store(true, Ordering::Release);
         let _ = win.emit("overlay:open", centered);
     }
 }
@@ -125,7 +142,6 @@ pub fn request_close_overlay(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.emit("overlay:request-close", ());
     }
-    // Safety fallback hide in case the WebView animation callback is delayed.
     let app_clone = app.clone();
     let gen = ctrl.sleep_gen.load(Ordering::Acquire);
     thread::spawn(move || {

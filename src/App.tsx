@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
-import { CassetteMark, CloseIcon, PinIcon } from "./components/Icons";
+import { CassetteMark, CloseIcon, PinIcon, VibeWaveIcon } from "./components/Icons";
 import { MixerTab } from "./components/MixerTab";
 import { PlayTab } from "./components/PlayTab";
 import { SettingsTab } from "./components/SettingsTab";
@@ -14,10 +14,10 @@ import type {
 
 type MainTab = "play" | "mixer" | "tone" | "settings";
 
-function formatTimer(secs: number): string {
+function formatElapsed(secs: number): string {
   const m = Math.floor(secs / 60);
   const s = secs % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return `${m}:${String(s).padStart(2, "0")}`;
 }
 
 export const App: React.FC = () => {
@@ -35,9 +35,12 @@ export const App: React.FC = () => {
   const [motionState, setMotionState] = useState<"open" | "closing">("open");
   const [isRecordingKey, setIsRecordingKey] = useState(false);
 
-  // Header session focus timer
-  const [timerRunning, setTimerRunning] = useState(false);
-  const [secondsLeft, setSecondsLeft] = useState(25 * 60);
+  const [vibeActive, setVibeActive] = useState(false);
+  const [isRecordingSession, setIsRecordingSession] = useState(false);
+  const [recordingSecs, setRecordingSecs] = useState(0);
+  const [isExporting, setIsExporting] = useState(false);
+  const [savedBannerPath, setSavedBannerPath] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const hydrateAll = useCallback(async () => {
     try {
@@ -49,11 +52,14 @@ export const App: React.FC = () => {
       setPlayback(payload.playback);
       setAudioStatus(payload.audio_status);
       setDevices(payload.devices);
+      setVibeActive(payload.vibe_active);
+      setIsRecordingSession(payload.recording);
+      setRecordingSecs(payload.recording_secs);
       setLoadError(null);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : "Unable to connect to audio engine.");
     }
-  }, []);
+  }, [initialTheme]);
 
   useEffect(() => {
     void hydrateAll();
@@ -62,25 +68,23 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!config) return;
     document.documentElement.setAttribute("data-theme", config.theme);
-    if (!timerRunning) {
-      setSecondsLeft(config.session_timer_mins * 60);
-    }
-  }, [config, timerRunning]);
+  }, [config]);
 
-  // Session timer countdown tick
+  // Live elapsed timer tick while recording a session
   useEffect(() => {
-    if (!timerRunning) return;
+    if (!isRecordingSession) return;
     const id = window.setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          setTimerRunning(false);
-          return (config?.session_timer_mins ?? 25) * 60;
-        }
-        return prev - 1;
-      });
-    }, 1000);
+      if (isBrowserPreview) {
+        setRecordingSecs((s) => s + 1);
+      } else {
+        void api.getRecordingStatus().then((st) => {
+          setIsRecordingSession(st.recording);
+          setRecordingSecs(st.elapsed_secs);
+        });
+      }
+    }, 500);
     return () => window.clearInterval(id);
-  }, [timerRunning, config?.session_timer_mins]);
+  }, [isRecordingSession, isBrowserPreview]);
 
   // Poll playback telemetry every 450ms only while UI is mounted and visible
   useEffect(() => {
@@ -92,11 +96,11 @@ export const App: React.FC = () => {
     return () => window.clearInterval(id);
   }, [motionState]);
 
-  // Tauri overlay enter / close animation events & tray/hotkey sync
   useEffect(() => {
     let unlistenOpen: (() => void) | undefined;
     let unlistenClose: (() => void) | undefined;
     let unlistenPlayback: (() => void) | undefined;
+    let unlistenSaved: (() => void) | undefined;
 
     void api.listenEvent<boolean>("overlay:open", () => {
       setMotionState("open");
@@ -115,22 +119,26 @@ export const App: React.FC = () => {
     });
 
     void api.listenEvent<void>("playback:changed", () => {
-      void api.getInitialState().then((p) => {
-        setConfig(p.config);
-        setPlayback(p.playback);
-      });
+      void hydrateAll();
     }).then((fn) => {
       unlistenPlayback = fn;
+    });
+
+    void api.listenEvent<string>("session:saved", (path) => {
+      setSavedBannerPath(path);
+      window.setTimeout(() => setSavedBannerPath(null), 6500);
+    }).then((fn) => {
+      unlistenSaved = fn;
     });
 
     return () => {
       unlistenOpen?.();
       unlistenClose?.();
       unlistenPlayback?.();
+      unlistenSaved?.();
     };
   }, [hydrateAll]);
 
-  // Escape closes overlay cleanly (unless recording a keybind)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !isRecordingKey) {
@@ -141,15 +149,66 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isRecordingKey]);
 
+  const handleToggleRecord = async () => {
+    if (isExporting) return;
+    setExportError(null);
+
+    if (!isRecordingSession) {
+      try {
+        const st = await api.startSessionRecording();
+        setIsRecordingSession(st.recording);
+        setRecordingSecs(st.elapsed_secs);
+      } catch (err) {
+        setExportError(err instanceof Error ? err.message : "Could not start session recording.");
+      }
+      return;
+    }
+
+    // Stop recording and either save directly or open the OS Save dialog when enabled
+    try {
+      setIsRecordingSession(false);
+      const prepared = await api.prepareSessionExport();
+      let targetPath: string | null = prepared.suggested_path;
+
+      if (prepared.ask_where_to_save) {
+        targetPath = await api.pickSaveSessionPath(prepared.suggested_path);
+        if (!targetPath) {
+          await api.cancelSessionExport();
+          setRecordingSecs(0);
+          return;
+        }
+      }
+
+      setIsExporting(true);
+      const saved = await api.finishSessionExport(targetPath);
+      setRecordingSecs(0);
+      setSavedBannerPath(saved);
+      window.setTimeout(() => setSavedBannerPath(null), 6500);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : "Failed to export session audio.");
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleToggleVibe = async () => {
+    try {
+      const active = await api.toggleVibe(!vibeActive);
+      setVibeActive(active);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : "Failed to toggle Vibe Mode.");
+    }
+  };
+
   return (
     <div
       data-motion={motionState}
-      className="deck-shell flex h-[520px] w-[360px] flex-col overflow-hidden"
+      className="deck-shell flex h-[532px] w-[360px] flex-col overflow-hidden"
     >
-      {/* Draggable Compact Header */}
+      {/* Draggable Header (52px tall so recording timer fits cleanly below Record icon) */}
       <header
         data-tauri-drag-region
-        className="flex h-10 shrink-0 items-center justify-between border-b px-3"
+        className="flex h-[52px] shrink-0 items-center justify-between border-b px-3"
         style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
       >
         <div data-tauri-drag-region className="flex items-center gap-2">
@@ -162,30 +221,56 @@ export const App: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1.5">
+          {/* Vibe Mode Toggle Button */}
           <button
             type="button"
-            onClick={() => {
-              if (timerRunning) {
-                setTimerRunning(false);
-              } else {
-                setTimerRunning(true);
-              }
-            }}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              setTimerRunning(false);
-              setSecondsLeft((config?.session_timer_mins ?? 25) * 60);
-            }}
-            title="Click to start/pause session timer, right-click to reset"
-            aria-label={`Session timer ${formatTimer(secondsLeft)}`}
-            className="font-mono-readout rounded border px-1.5 py-0.5 text-[11px] transition-colors"
+            aria-pressed={vibeActive}
+            aria-label={vibeActive ? "Disable Vibe Mode" : "Enable Vibe Mode"}
+            title="Vibe Mode: center oscilloscope + warm fireflies"
+            onClick={() => void handleToggleVibe()}
+            className="flex h-7 items-center gap-1 rounded border px-2 text-[11px] font-semibold transition-colors"
             style={{
-              backgroundColor: timerRunning ? "var(--accent)" : "var(--bg)",
-              borderColor: timerRunning ? "var(--accent)" : "var(--border)",
-              color: timerRunning ? "var(--on-accent)" : "var(--muted)",
+              backgroundColor: vibeActive ? "var(--accent)" : "var(--bg)",
+              borderColor: vibeActive ? "var(--accent)" : "var(--border)",
+              color: vibeActive ? "var(--on-accent)" : "var(--text)",
             }}
           >
-            {formatTimer(secondsLeft)}
+            <VibeWaveIcon className="h-3.5 w-3.5" />
+            <span>Vibe</span>
+          </button>
+
+          {/* Session Recorder Button (red circle in box, turns active red with elapsed timer below) */}
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={() => void handleToggleRecord()}
+            title={isRecordingSession ? "Stop & export session" : "Record Session"}
+            aria-label={isRecordingSession ? "Stop recording session" : "Record Session"}
+            className="flex min-w-[34px] flex-col items-center justify-center rounded border px-1.5 py-1 transition-colors"
+            style={{
+              backgroundColor: isRecordingSession ? "#D9383E" : "var(--bg)",
+              borderColor: isRecordingSession ? "#F2635F" : "var(--border)",
+              color: isRecordingSession ? "#FFFFFF" : "var(--text)",
+            }}
+          >
+            {isRecordingSession ? (
+              <>
+                <span className="inline-block h-2.5 w-2.5 rounded-[2px] bg-white" aria-hidden="true" />
+                <span className="font-mono-readout mt-0.5 text-[10px] leading-none text-white">
+                  {formatElapsed(recordingSecs)}
+                </span>
+              </>
+            ) : isExporting ? (
+              <span className="font-mono-readout text-[10px] leading-none" style={{ color: "var(--accent)" }}>
+                Save
+              </span>
+            ) : (
+              <span
+                className="inline-block h-3 w-3 rounded-full"
+                style={{ backgroundColor: "#E5484D" }}
+                aria-hidden="true"
+              />
+            )}
           </button>
 
           {config && (
@@ -199,12 +284,11 @@ export const App: React.FC = () => {
                   .updateAppearance(
                     config.theme,
                     !config.pin_window,
-                    config.webview_unload_secs,
-                    config.session_timer_mins
+                    config.webview_unload_secs
                   )
                   .then(setConfig)
               }
-              className="flex h-6 w-6 items-center justify-center rounded border transition-colors"
+              className="flex h-7 w-7 items-center justify-center rounded border transition-colors"
               style={{
                 backgroundColor: config.pin_window ? "var(--accent)" : "var(--bg)",
                 borderColor: config.pin_window ? "var(--accent)" : "var(--border)",
@@ -220,7 +304,7 @@ export const App: React.FC = () => {
             aria-label="Hide overlay"
             title="Hide (Shift+Home or Esc)"
             onClick={() => void api.requestClose()}
-            className="flex h-6 w-6 items-center justify-center rounded border transition-colors"
+            className="flex h-7 w-7 items-center justify-center rounded border transition-colors"
             style={{
               backgroundColor: "var(--bg)",
               borderColor: "var(--border)",
@@ -266,6 +350,37 @@ export const App: React.FC = () => {
           );
         })}
       </nav>
+
+      {/* Clickable Saved Session Confirmation or Export Error */}
+      {savedBannerPath && (
+        <button
+          type="button"
+          onClick={() => void api.revealInExplorer(savedBannerPath)}
+          className="mx-3 mt-2 rounded-md border px-2.5 py-1.5 text-left text-[11px] font-medium transition-opacity hover:opacity-90"
+          style={{
+            backgroundColor: "var(--surface)",
+            borderColor: "var(--accent)",
+            color: "var(--text)",
+          }}
+        >
+          <span className="block truncate">Saved to {savedBannerPath}</span>
+          <span className="text-[10px]" style={{ color: "var(--accent)" }}>
+            Click to highlight file in Explorer
+          </span>
+        </button>
+      )}
+      {exportError && (
+        <div
+          className="mx-3 mt-2 rounded-md border px-2.5 py-1.5 text-[11px]"
+          style={{
+            backgroundColor: "var(--surface)",
+            borderColor: "var(--danger)",
+            color: "var(--danger)",
+          }}
+        >
+          {exportError}
+        </div>
+      )}
 
       {/* Scrollable Main Content */}
       <main className="deck-scroll flex-1 overflow-y-auto p-3">
@@ -321,13 +436,14 @@ export const App: React.FC = () => {
                 config={config}
                 devices={devices}
                 audioStatus={audioStatus}
+                vibeActive={vibeActive}
                 onConfigChange={setConfig}
+                onVibeChange={setVibeActive}
                 onAudioUpdated={(cfg, status, devList) => {
                   setConfig(cfg);
                   setAudioStatus(status);
                   setDevices(devList);
                 }}
-                onHydrateAll={hydrateAll}
                 onRecordingKeyChange={setIsRecordingKey}
               />
             )}

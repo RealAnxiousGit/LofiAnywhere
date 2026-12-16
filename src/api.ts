@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AppConfig,
   AudioDeviceList,
@@ -8,6 +9,10 @@ import type {
   InitialStatePayload,
   KeybindsConfig,
   PlaybackSnapshot,
+  PreparedExportPayload,
+  RecordingStatusPayload,
+  SessionsConfig,
+  VibeModeConfig,
   VibeThemeId,
 } from "./types";
 
@@ -21,13 +26,12 @@ const EQ_PRESETS: Record<string, [number, number, number, number, number]> = {
   background_focus: [1.5, 0.5, -5, -3.5, -1.5],
 };
 
-// Browser preview state used only when running Vite outside the Tauri desktop shell.
 let previewState: InitialStatePayload = {
   config: {
     theme: "amber",
     pin_window: false,
     webview_unload_secs: 15,
-    lock_vibe: false,
+    loop_track: false,
     mood: "jazzy",
     bpm: 76,
     swing: 0.58,
@@ -39,13 +43,15 @@ let previewState: InitialStatePayload = {
       guitar: { enabled: true, volume: 0.56 },
       drums: { enabled: true, volume: 0.74 },
       vinyl: { enabled: true, volume: 0.34 },
-      rain: { enabled: true, volume: 0.22 },
+      rain: { enabled: true, volume: 0.24 },
+      typing: { enabled: false, volume: 0.52 },
     },
     eq_preset: "flat",
     eq_bands: [0, 0, 0, 0, 0],
     tape_wobble: 0.22,
     warmth: 0.28,
     master_lpf_hz: 9000,
+    rhodes_vibrato: 0.32,
     custom_progression: {
       root: "D",
       mode: "minor",
@@ -69,17 +75,27 @@ let previewState: InitialStatePayload = {
       next_track: null,
       quick_duck: null,
       mute: null,
-      lock_vibe: null,
+      loop_track: null,
     },
-    session_timer_mins: 25,
+    sessions: {
+      output_dir: "C:\\Users\\Music\\LofiAnywhere\\sessions",
+      default_format: "flac",
+      ask_where_to_save: false,
+    },
+    vibe: {
+      hw_accel: true,
+      layer: "top",
+      opacity: 0.65,
+    },
   },
   playback: {
     is_playing: true,
     is_ducked: false,
     is_muted: false,
-    lock_vibe: false,
+    loop_track: false,
     mood: "jazzy",
     key_label: "Dm",
+    time_signature: "4/4",
     bpm: 76,
     swing: 0.58,
     current_chord: "Em9",
@@ -123,6 +139,9 @@ let previewState: InitialStatePayload = {
       },
     ],
   },
+  vibe_active: false,
+  recording: false,
+  recording_secs: 0,
 };
 
 export const api = {
@@ -174,13 +193,13 @@ export const api = {
     return invoke<PlaybackSnapshot>("rewind_phrase");
   },
 
-  async setLockVibe(locked: boolean): Promise<PlaybackSnapshot> {
+  async setLoopTrack(looped: boolean): Promise<PlaybackSnapshot> {
     if (!isTauri()) {
-      previewState.config.lock_vibe = locked;
-      previewState.playback.lock_vibe = locked;
+      previewState.config.loop_track = looped;
+      previewState.playback.loop_track = looped;
       return structuredClone(previewState.playback);
     }
-    return invoke<PlaybackSnapshot>("set_lock_vibe", { locked });
+    return invoke<PlaybackSnapshot>("set_loop_track", { looped });
   },
 
   async setMood(mood: string): Promise<PlaybackSnapshot> {
@@ -263,14 +282,25 @@ export const api = {
     return invoke<AppConfig>("set_eq_band", { index, gainDb });
   },
 
-  async setDspParams(tapeWobble: number, warmth: number, masterLpfHz: number): Promise<AppConfig> {
+  async setDspParams(
+    tapeWobble: number,
+    warmth: number,
+    masterLpfHz: number,
+    rhodesVibrato: number
+  ): Promise<AppConfig> {
     if (!isTauri()) {
       previewState.config.tape_wobble = tapeWobble;
       previewState.config.warmth = warmth;
       previewState.config.master_lpf_hz = masterLpfHz;
+      previewState.config.rhodes_vibrato = rhodesVibrato;
       return structuredClone(previewState.config);
     }
-    return invoke<AppConfig>("set_dsp_params", { tapeWobble, warmth, masterLpfHz });
+    return invoke<AppConfig>("set_dsp_params", {
+      tapeWobble,
+      warmth,
+      masterLpfHz,
+      rhodesVibrato,
+    });
   },
 
   async setCustomProgression(root: string, mode: string, chords: string[]): Promise<InitialStatePayload> {
@@ -335,22 +365,120 @@ export const api = {
   async updateAppearance(
     theme: VibeThemeId,
     pinWindow: boolean,
-    webviewUnloadSecs: number,
-    sessionTimerMins: number
+    webviewUnloadSecs: number
   ): Promise<AppConfig> {
     if (!isTauri()) {
       previewState.config.theme = theme;
       previewState.config.pin_window = pinWindow;
       previewState.config.webview_unload_secs = webviewUnloadSecs;
-      previewState.config.session_timer_mins = sessionTimerMins;
       return structuredClone(previewState.config);
     }
     return invoke<AppConfig>("update_appearance", {
       theme,
       pinWindow,
       webviewUnloadSecs,
-      sessionTimerMins,
     });
+  },
+
+  async toggleVibe(enable: boolean): Promise<boolean> {
+    if (!isTauri()) {
+      previewState.vibe_active = enable;
+      return enable;
+    }
+    return invoke<boolean>("toggle_vibe", { enable });
+  },
+
+  async updateVibeSettings(vibeCfg: VibeModeConfig): Promise<AppConfig> {
+    if (!isTauri()) {
+      previewState.config.vibe = vibeCfg;
+      return structuredClone(previewState.config);
+    }
+    return invoke<AppConfig>("update_vibe_settings", { vibeCfg });
+  },
+
+  async updateSessionsConfig(sessions: SessionsConfig): Promise<AppConfig> {
+    if (!isTauri()) {
+      previewState.config.sessions = sessions;
+      return structuredClone(previewState.config);
+    }
+    return invoke<AppConfig>("update_sessions_config", { sessions });
+  },
+
+  async pickSessionsFolder(currentDir: string): Promise<string | null> {
+    if (!isTauri()) return currentDir;
+    await invoke("set_recording_keybind", { recording: true });
+    try {
+      const chosen = await open({
+        directory: true,
+        defaultPath: currentDir,
+        title: "Choose Default Sessions Folder",
+      });
+      return typeof chosen === "string" ? chosen : null;
+    } finally {
+      await invoke("set_recording_keybind", { recording: false });
+    }
+  },
+
+  async startSessionRecording(): Promise<RecordingStatusPayload> {
+    if (!isTauri()) {
+      previewState.recording = true;
+      previewState.recording_secs = 0;
+      return { recording: true, elapsed_secs: 0 };
+    }
+    return invoke<RecordingStatusPayload>("start_session_recording");
+  },
+
+  async getRecordingStatus(): Promise<RecordingStatusPayload> {
+    if (!isTauri()) {
+      return { recording: previewState.recording, elapsed_secs: previewState.recording_secs };
+    }
+    return invoke<RecordingStatusPayload>("get_recording_status");
+  },
+
+  async prepareSessionExport(): Promise<PreparedExportPayload> {
+    if (!isTauri()) {
+      previewState.recording = false;
+      return {
+        suggested_path: `${previewState.config.sessions.output_dir}\\Untitled Session 2026-12-15 22-45-00.${previewState.config.sessions.default_format}`,
+        ask_where_to_save: previewState.config.sessions.ask_where_to_save,
+      };
+    }
+    return invoke<PreparedExportPayload>("prepare_session_export");
+  },
+
+  async pickSaveSessionPath(suggestedPath: string): Promise<string | null> {
+    if (!isTauri()) return suggestedPath;
+    await invoke("set_recording_keybind", { recording: true });
+    try {
+      const chosen = await save({
+        title: "Export Recorded Session",
+        defaultPath: suggestedPath,
+        filters: [
+          { name: "FLAC Lossless", extensions: ["flac"] },
+          { name: "MP3 Audio", extensions: ["mp3"] },
+          { name: "OGG Vorbis", extensions: ["ogg"] },
+          { name: "M4A AAC", extensions: ["m4a"] },
+        ],
+      });
+      return chosen;
+    } finally {
+      await invoke("set_recording_keybind", { recording: false });
+    }
+  },
+
+  async finishSessionExport(targetPath: string): Promise<string> {
+    if (!isTauri()) return targetPath;
+    return invoke<string>("finish_session_export", { targetPath });
+  },
+
+  async cancelSessionExport(): Promise<void> {
+    if (!isTauri()) return;
+    return invoke("cancel_session_export");
+  },
+
+  async revealInExplorer(path: string): Promise<void> {
+    if (!isTauri()) return;
+    return invoke("reveal_in_explorer", { path });
   },
 
   async requestClose(): Promise<void> {

@@ -1,44 +1,53 @@
 pub mod ambience;
+pub mod drum_sampler;
 pub mod dsp;
 pub mod dsp_primitives;
 pub mod engine;
 pub mod history;
 pub mod output;
 pub mod radio;
+pub mod recorder;
 pub mod sequencer;
 pub mod theory;
 pub mod voices;
 
-use crate::config::{load_config, save_config, AppConfig, AudioOutputConfig};
-use crossbeam_channel::{unbounded, Sender};
-use dsp::VISUALIZER_BINS;
-use engine::{AudioEngine, PlaybackSnapshot};
+use crate::config::{load_config, needs_stream_rebuild, save_config, AppConfig, AudioOutputConfig};
+use cpal::traits::{DeviceTrait, HostTrait};
+use crossbeam_channel::{bounded, unbounded, Sender};
+use dsp::{OSCILLOSCOPE_LEN, VISUALIZER_BINS};
+use engine::{AudioEngine, KeyEventMsg, PlaybackSnapshot};
 use output::{enumerate_output_devices, AudioDeviceList, AudioEngineStatus, OutputManager};
 use parking_lot::Mutex;
+use recorder::ActiveRecording;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 enum OutputCmd {
     Rebuild(AudioOutputConfig, Sender<Result<AudioEngineStatus, String>>),
 }
 
-/// Thread-safe handle held in Tauri state; keeps !Send cpal::Stream on a dedicated audio host thread.
 pub struct AudioHost {
     pub engine: Arc<Mutex<AudioEngine>>,
     pub status: Arc<Mutex<AudioEngineStatus>>,
     pub config: Arc<Mutex<AppConfig>>,
+    pub key_tx: Sender<KeyEventMsg>,
+    pub typing_enabled: Arc<AtomicBool>,
+    pub recording: Arc<Mutex<Option<ActiveRecording>>>,
     out_tx: Sender<OutputCmd>,
 }
 
 impl AudioHost {
     pub fn start() -> Self {
         let cfg = load_config();
-        let engine = Arc::new(Mutex::new(AudioEngine::new(48000.0, cfg.clone())));
+        let (key_tx, key_rx) = bounded::<KeyEventMsg>(128);
+        let typing_enabled = Arc::new(AtomicBool::new(cfg.stems.typing.enabled));
+        let engine = Arc::new(Mutex::new(AudioEngine::new(48000.0, cfg.clone(), key_rx)));
         let status = Arc::new(Mutex::new(AudioEngineStatus::default()));
         let stream_error_flag = Arc::new(AtomicBool::new(false));
         let config = Arc::new(Mutex::new(cfg.clone()));
+        let recording = Arc::new(Mutex::new(None));
 
         let (out_tx, out_rx) = unbounded::<OutputCmd>();
 
@@ -60,8 +69,10 @@ impl AudioHost {
                 *status_thread.lock() = out_mgr.status.clone();
             }
 
+            let mut last_default_check = Instant::now();
+
             loop {
-                if let Ok(cmd) = out_rx.recv_timeout(Duration::from_millis(400)) {
+                if let Ok(cmd) = out_rx.recv_timeout(Duration::from_millis(300)) {
                     match cmd {
                         OutputCmd::Rebuild(new_out, reply) => {
                             let res = out_mgr.build_stream(
@@ -91,6 +102,28 @@ impl AudioHost {
                         *status_thread.lock() = out_mgr.status.clone();
                     }
                 }
+
+                // Follow Windows System Default output changes live when device_name is None.
+                if last_default_check.elapsed() >= Duration::from_millis(900) {
+                    last_default_check = Instant::now();
+                    let cur_out = cfg_thread.lock().audio_output.clone();
+                    if cur_out.device_name.is_none() {
+                        let win_default = cpal::default_host()
+                            .default_output_device()
+                            .and_then(|d| d.name().ok());
+                        if let Some(ref sys_name) = win_default {
+                            if sys_name != &out_mgr.status.active_device_name {
+                                if let Ok(st) = out_mgr.build_stream(
+                                    Arc::clone(&eng_thread),
+                                    &cur_out,
+                                    Arc::clone(&flag_thread),
+                                ) {
+                                    *status_thread.lock() = st;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         });
 
@@ -98,6 +131,9 @@ impl AudioHost {
             engine,
             status,
             config,
+            key_tx,
+            typing_enabled,
+            recording,
             out_tx,
         }
     }
@@ -108,6 +144,10 @@ impl AudioHost {
 
     pub fn visualizer_frame(&self) -> [f32; VISUALIZER_BINS] {
         self.engine.lock().visualizer_frame()
+    }
+
+    pub fn oscilloscope_frame(&self) -> [f32; OSCILLOSCOPE_LEN] {
+        self.engine.lock().oscilloscope_frame()
     }
 
     pub fn output_status(&self) -> AudioEngineStatus {
@@ -127,19 +167,27 @@ impl AudioHost {
             mutator(&mut cfg);
             cfg.clone()
         };
+        self.typing_enabled
+            .store(next_cfg.stems.typing.enabled, Ordering::Release);
         self.engine.lock().sync_config(next_cfg.clone());
         let _ = save_config(&next_cfg);
         next_cfg
     }
 
     pub fn rebuild_audio_output(&self, new_out: AudioOutputConfig) -> Result<AudioEngineStatus, String> {
-        let next_cfg = {
+        let (prev_out, next_cfg) = {
             let mut cfg = self.config.lock();
+            let prev = cfg.audio_output.clone();
             cfg.audio_output = new_out.clone();
-            cfg.clone()
+            (prev, cfg.clone())
         };
-        self.engine.lock().sync_config(next_cfg.clone());
-        let _ = save_config(&next_cfg);
+        self.engine.lock().sync_config(next_cfg);
+        let _ = save_config(&self.config.lock());
+
+        // Never tear down and reopen WASAPI for DSP-only changes (stereo width, trim, mono, limiter).
+        if !needs_stream_rebuild(&prev_out, &new_out) {
+            return Ok(self.output_status());
+        }
 
         let (tx, rx) = unbounded();
         self.out_tx

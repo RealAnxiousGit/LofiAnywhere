@@ -17,6 +17,22 @@ const EQ_PRESETS = [
 const BAND_LABELS = ["60Hz", "250Hz", "1kHz", "4kHz", "12kHz"];
 
 export const ToneTab: React.FC<ToneTabProps> = ({ config, onConfigChange }) => {
+  const pushDsp = (
+    tapeWobble: number,
+    warmth: number,
+    masterLpfHz: number,
+    rhodesVibrato: number
+  ) => {
+    onConfigChange({
+      ...config,
+      tape_wobble: tapeWobble,
+      warmth,
+      master_lpf_hz: masterLpfHz,
+      rhodes_vibrato: rhodesVibrato,
+    });
+    void api.setDspParams(tapeWobble, warmth, masterLpfHz, rhodesVibrato).then(onConfigChange);
+  };
+
   return (
     <div className="tab-panel-enter flex flex-col gap-3">
       {/* 5-Band EQ & Gaming Presets */}
@@ -107,17 +123,44 @@ export const ToneTab: React.FC<ToneTabProps> = ({ config, onConfigChange }) => {
         </div>
       </section>
 
-      {/* Master Tape Character Chain */}
+      {/* Master Tape Character & Rhodes Vibrato */}
       <section
-        aria-label="Master tape character"
+        aria-label="Master tape character and vibrato"
         className="rounded-lg border p-3"
         style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
       >
         <div className="mb-2 text-xs font-semibold" style={{ color: "var(--text)" }}>
-          Tape Character & Master Filter
+          Instrument & Tape Character
         </div>
 
         <div className="flex flex-col gap-2.5">
+          <div>
+            <div className="mb-1 flex justify-between text-xs">
+              <label htmlFor="vibrato-slider" style={{ color: "var(--muted)" }}>
+                Rhodes Vibrato
+              </label>
+              <span className="font-mono-readout" style={{ color: "var(--text)" }}>
+                {Math.round(config.rhodes_vibrato * 100)}%
+              </span>
+            </div>
+            <input
+              id="vibrato-slider"
+              type="range"
+              min={0}
+              max={100}
+              value={Math.round(config.rhodes_vibrato * 100)}
+              onChange={(e) =>
+                pushDsp(
+                  config.tape_wobble,
+                  config.warmth,
+                  config.master_lpf_hz,
+                  Number(e.target.value) / 100
+                )
+              }
+              className="lofi-slider w-full"
+            />
+          </div>
+
           <div>
             <div className="mb-1 flex justify-between text-xs">
               <label htmlFor="wobble-slider" style={{ color: "var(--muted)" }}>
@@ -133,11 +176,14 @@ export const ToneTab: React.FC<ToneTabProps> = ({ config, onConfigChange }) => {
               min={0}
               max={100}
               value={Math.round(config.tape_wobble * 100)}
-              onChange={(e) => {
-                const w = Number(e.target.value) / 100;
-                onConfigChange({ ...config, tape_wobble: w });
-                void api.setDspParams(w, config.warmth, config.master_lpf_hz).then(onConfigChange);
-              }}
+              onChange={(e) =>
+                pushDsp(
+                  Number(e.target.value) / 100,
+                  config.warmth,
+                  config.master_lpf_hz,
+                  config.rhodes_vibrato
+                )
+              }
               className="lofi-slider w-full"
             />
           </div>
@@ -157,11 +203,14 @@ export const ToneTab: React.FC<ToneTabProps> = ({ config, onConfigChange }) => {
               min={0}
               max={100}
               value={Math.round(config.warmth * 100)}
-              onChange={(e) => {
-                const warm = Number(e.target.value) / 100;
-                onConfigChange({ ...config, warmth: warm });
-                void api.setDspParams(config.tape_wobble, warm, config.master_lpf_hz).then(onConfigChange);
-              }}
+              onChange={(e) =>
+                pushDsp(
+                  config.tape_wobble,
+                  Number(e.target.value) / 100,
+                  config.master_lpf_hz,
+                  config.rhodes_vibrato
+                )
+              }
               className="lofi-slider w-full"
             />
           </div>
@@ -182,11 +231,14 @@ export const ToneTab: React.FC<ToneTabProps> = ({ config, onConfigChange }) => {
               max={16000}
               step={200}
               value={config.master_lpf_hz}
-              onChange={(e) => {
-                const lpf = Number(e.target.value);
-                onConfigChange({ ...config, master_lpf_hz: lpf });
-                void api.setDspParams(config.tape_wobble, config.warmth, lpf).then(onConfigChange);
-              }}
+              onChange={(e) =>
+                pushDsp(
+                  config.tape_wobble,
+                  config.warmth,
+                  Number(e.target.value),
+                  config.rhodes_vibrato
+                )
+              }
               className="lofi-slider w-full"
             />
           </div>
