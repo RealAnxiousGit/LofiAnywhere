@@ -258,8 +258,12 @@ impl AudioEngine {
         self.dsp.visualizer_snapshot()
     }
 
-    pub fn oscilloscope_frame_ms(&self, window_ms: f32) -> [f32; OSCILLOSCOPE_LEN] {
-        self.dsp.oscilloscope_snapshot_ms(window_ms)
+    pub fn is_audible(&self) -> bool {
+        self.seq.is_playing && !self.is_muted
+    }
+
+    pub fn oscilloscope_frame_ms(&self, window_ms: f32, bass_boost: f32) -> [f32; OSCILLOSCOPE_LEN] {
+        self.dsp.oscilloscope_snapshot_ms(window_ms, bass_boost)
     }
 
     pub fn vibe_energy(&self) -> (f32, f32) {

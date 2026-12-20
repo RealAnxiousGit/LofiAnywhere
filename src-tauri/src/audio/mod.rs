@@ -29,12 +29,14 @@ use std::time::{Duration, Instant};
 enum OutputCmd {
     Rebuild(AudioOutputConfig, Sender<Result<AudioEngineStatus, String>>),
     SyncLoopback,
+    Shutdown,
 }
 
 pub struct AudioHost {
     pub engine: Arc<Mutex<AudioEngine>>,
     pub status: Arc<Mutex<AudioEngineStatus>>,
     pub config: Arc<Mutex<AppConfig>>,
+    pub cached_devices: Arc<Mutex<AudioDeviceList>>,
     pub key_tx: Sender<KeyEventMsg>,
     pub typing_enabled: Arc<AtomicBool>,
     pub recording: Arc<Mutex<Option<ActiveRecording>>>,
@@ -51,6 +53,7 @@ impl AudioHost {
         let typing_enabled = Arc::new(AtomicBool::new(cfg.stems.typing.enabled));
         let engine = Arc::new(Mutex::new(AudioEngine::new(48000.0, cfg.clone(), key_rx)));
         let status = Arc::new(Mutex::new(AudioEngineStatus::default()));
+        let cached_devices = Arc::new(Mutex::new(enumerate_output_devices()));
         let stream_error_flag = Arc::new(AtomicBool::new(false));
         let config = Arc::new(Mutex::new(cfg.clone()));
         let recording = Arc::new(Mutex::new(None));
@@ -63,6 +66,7 @@ impl AudioHost {
 
         let eng_thread = Arc::clone(&engine);
         let status_thread = Arc::clone(&status);
+        let devs_thread = Arc::clone(&cached_devices);
         let cfg_thread = Arc::clone(&config);
         let flag_thread = Arc::clone(&stream_error_flag);
         let cb_thread = Arc::clone(&device_changed_cb);
@@ -112,6 +116,9 @@ impl AudioHost {
                         OutputCmd::SyncLoopback => {
                             sync_lb_now(&mut loopback_mgr);
                         }
+                        OutputCmd::Shutdown => {
+                            break;
+                        }
                     }
                 } else {
                     sync_lb_now(&mut loopback_mgr);
@@ -131,6 +138,7 @@ impl AudioHost {
                             Arc::clone(&flag_thread),
                         );
                         *status_thread.lock() = out_mgr.status.clone();
+                        *devs_thread.lock() = enumerate_output_devices();
                         sync_lb_now(&mut loopback_mgr);
                         if let Some(ref cb) = *cb_thread.lock() {
                             cb();
@@ -154,6 +162,7 @@ impl AudioHost {
                                     Arc::clone(&flag_thread),
                                 ) {
                                     *status_thread.lock() = st;
+                                    *devs_thread.lock() = enumerate_output_devices();
                                     sync_lb_now(&mut loopback_mgr);
                                     if let Some(ref cb) = *cb_thread.lock() {
                                         cb();
@@ -170,6 +179,7 @@ impl AudioHost {
             engine,
             status,
             config,
+            cached_devices,
             key_tx,
             typing_enabled,
             recording,
@@ -178,6 +188,10 @@ impl AudioHost {
             device_changed_cb,
             out_tx,
         }
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.out_tx.send(OutputCmd::Shutdown);
     }
 
     pub fn set_device_changed_callback<F>(&self, cb: F)
@@ -195,17 +209,33 @@ impl AudioHost {
         self.engine.lock().visualizer_frame()
     }
 
-    pub fn oscilloscope_frame_ms(&self, window_ms: f32) -> [f32; OSCILLOSCOPE_LEN] {
-        self.engine.lock().oscilloscope_frame_ms(window_ms)
+    pub fn oscilloscope_frame_ms(&self, window_ms: f32, bass_boost: f32) -> [f32; OSCILLOSCOPE_LEN] {
+        self.engine.lock().oscilloscope_frame_ms(window_ms, bass_boost)
     }
 
     pub fn vibe_energy(&self) -> (f32, f32) {
         self.engine.lock().vibe_energy()
     }
 
-    pub fn desktop_oscilloscope_frame_ms(&self, window_ms: f32) -> [f32; OSCILLOSCOPE_LEN] {
+    pub fn vibe_audio_snapshot(
+        &self,
+        window_ms: f32,
+        bass_boost: f32,
+    ) -> ([f32; OSCILLOSCOPE_LEN], f32, f32, bool) {
+        let eng = self.engine.lock();
+        let wave = eng.oscilloscope_frame_ms(window_ms, bass_boost);
+        let (energy, kick) = eng.vibe_energy();
+        let audible = eng.is_audible();
+        (wave, energy, kick, audible)
+    }
+
+    pub fn desktop_oscilloscope_frame_ms(
+        &self,
+        window_ms: f32,
+        bass_boost: f32,
+    ) -> [f32; OSCILLOSCOPE_LEN] {
         self.loopback_buf
-            .oscilloscope_snapshot_ms(window_ms, crate::window::monotonic_ms_now())
+            .oscilloscope_snapshot_ms(window_ms, bass_boost, crate::window::monotonic_ms_now())
     }
 
     pub fn desktop_vibe_energy(&self) -> (f32, f32) {
@@ -226,8 +256,14 @@ impl AudioHost {
         self.status.lock().clone()
     }
 
+    pub fn cached_devices(&self) -> AudioDeviceList {
+        self.cached_devices.lock().clone()
+    }
+
     pub fn list_devices(&self) -> AudioDeviceList {
-        enumerate_output_devices()
+        let fresh = enumerate_output_devices();
+        *self.cached_devices.lock() = fresh.clone();
+        fresh
     }
 
     pub fn update_config_and_sync<F>(&self, mutator: F) -> AppConfig

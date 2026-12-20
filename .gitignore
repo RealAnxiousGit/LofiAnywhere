@@ -15,3 +15,6 @@ graphify-out/cache/
 .DS_Store
 Thumbs.db
 *.tmp
+
+# Local AI Handoff Drafts
+HANDOFF_*.md

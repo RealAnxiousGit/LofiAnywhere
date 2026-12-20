@@ -62,10 +62,21 @@ export interface VibeModeConfig {
   max_fps: number;
   vsync: boolean;
   scope_color: string | null;
+  scope_color_mode: "solid" | "gradient" | string;
+  scope_gradient: string[];
+  scope_rainbow: boolean;
+  scope_punch: number;
+  scope_boost: number;
+  scope_thickness: number;
+  scope_size: number;
+  scope_crop: number;
+  scope_x_offset: number;
+  scope_y_offset: number;
   particle_color_1: string;
   particle_color_2: string;
   particle_speed: number;
   particle_direction: number | null;
+  mouse_control: boolean;
   reactive: boolean;
   use_desktop_audio: boolean;
 }

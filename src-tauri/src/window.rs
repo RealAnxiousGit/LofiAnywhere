@@ -60,6 +60,7 @@ pub struct AppControlState {
     pub opened_at_ms: AtomicU64,
     pub vibe_active: AtomicBool,
     pub vibe_busy: AtomicBool,
+    pub vibe_op_lock: Mutex<()>,
     pub vibe_toggled_ms: AtomicU64,
     pub screensaver_active: Arc<AtomicBool>,
     pub registered_shortcuts: Mutex<Vec<String>>,
@@ -75,6 +76,7 @@ impl AppControlState {
             opened_at_ms: AtomicU64::new(0),
             vibe_active: AtomicBool::new(false),
             vibe_busy: AtomicBool::new(false),
+            vibe_op_lock: Mutex::new(()),
             vibe_toggled_ms: AtomicU64::new(0),
             screensaver_active: Arc::new(AtomicBool::new(false)),
             registered_shortcuts: Mutex::new(Vec::new()),
@@ -83,13 +85,20 @@ impl AppControlState {
 }
 
 pub fn quit_application(app: &AppHandle) {
+    let ctrl = app.state::<AppControlState>();
+    if ctrl.should_quit.swap(true, Ordering::AcqRel) {
+        return;
+    }
     let cfg = app.state::<AudioHost>().config.lock().clone();
     let _ = save_config(&cfg);
     crate::vibe::destroy_vibe_window(app);
-    app.state::<AppControlState>()
-        .should_quit
-        .store(true, Ordering::Release);
-    app.exit(0);
+    app.state::<AudioHost>().shutdown();
+    crate::keyboard_hook::stop_keyboard_listener();
+    let app_exit = app.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(120));
+        app_exit.exit(0);
+    });
 }
 
 pub fn mark_vibe_transition(ctrl: &AppControlState) {

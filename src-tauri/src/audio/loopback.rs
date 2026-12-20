@@ -114,13 +114,18 @@ impl LoopbackBuffer {
         self.last_packet_ms.store(now_ms, Ordering::Release);
     }
 
-    pub fn oscilloscope_snapshot_ms(&self, window_ms: f32, now_ms: u64) -> [f32; OSCILLOSCOPE_LEN] {
+    pub fn oscilloscope_snapshot_ms(
+        &self,
+        window_ms: f32,
+        bass_boost: f32,
+        now_ms: u64,
+    ) -> [f32; OSCILLOSCOPE_LEN] {
         let last = self.last_packet_ms.load(Ordering::Acquire);
         if last == 0 || now_ms.saturating_sub(last) > SILENCE_TIMEOUT_MS {
             return [0.0; OSCILLOSCOPE_LEN];
         }
         let st = self.inner.lock();
-        snapshot_oscilloscope_ring(&st.ring, st.pos, st.sr, window_ms)
+        snapshot_oscilloscope_ring(&st.ring, st.pos, st.sr, window_ms, bass_boost)
     }
 
     pub fn vibe_energy(&self, now_ms: u64) -> (f32, f32) {
@@ -319,7 +324,7 @@ mod tests {
             .collect();
         buf.push_mono_samples(&samples, sr, 1_000);
 
-        let wave = buf.oscilloscope_snapshot_ms(60.0, 1_020);
+        let wave = buf.oscilloscope_snapshot_ms(60.0, 0.0, 1_020);
         let peak = wave.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
         assert!(peak > 0.15, "Expected visible loopback waveform, got peak {peak}");
 
@@ -333,7 +338,7 @@ mod tests {
         let samples = vec![0.45_f32; 1024];
         buf.push_mono_samples(&samples, 48000.0, 1_000);
 
-        let wave_silent = buf.oscilloscope_snapshot_ms(60.0, 1_500);
+        let wave_silent = buf.oscilloscope_snapshot_ms(60.0, 0.0, 1_500);
         assert!(wave_silent.iter().all(|&v| v == 0.0));
         assert_eq!(buf.vibe_energy(1_500), (0.0, 0.0));
     }

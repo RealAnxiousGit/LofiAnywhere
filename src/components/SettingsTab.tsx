@@ -1,4 +1,5 @@
 import React, { useRef, useState } from "react";
+import pkg from "../../package.json";
 import { api } from "../api";
 import type {
   AppConfig,
@@ -10,6 +11,7 @@ import type {
 import { VIBE_THEMES } from "../types";
 import { HardwareSwitch } from "./HardwareControls";
 import { CheckIcon, RefreshIcon } from "./Icons";
+import { ScopeColorPicker } from "./ScopeColorPicker";
 
 interface SettingsTabProps {
   config: AppConfig;
@@ -86,6 +88,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [newCommApp, setNewCommApp] = useState("");
   const [capturingKey, setCapturingKey] = useState<keyof KeybindsConfig | null>(null);
   const [keyErr, setKeyErr] = useState<string | null>(null);
+  const [showMoreVibe, setShowMoreVibe] = useState(
+    isBrowserPreview && new URLSearchParams(window.location.search).get("previewShowMore") === "1"
+  );
+  const [showScopePicker, setShowScopePicker] = useState(
+    isBrowserPreview && new URLSearchParams(window.location.search).get("previewPicker") === "1"
+  );
   const vibeSeqRef = useRef(0);
 
   const selectedDeviceMeta = devices.devices.find((d) =>
@@ -706,6 +714,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </div>
           )}
 
+          {/* 1. Mode & Audio Source */}
           <div className="flex items-center justify-between gap-2">
             <div>
               <div className="text-xs font-medium" style={{ color: "var(--text)" }}>
@@ -762,8 +771,545 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             )}
           </div>
 
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-medium" style={{ color: "var(--text)" }}>
+                Use Desktop Audio
+              </div>
+              <div className="truncate text-[11px]" style={{ color: "var(--muted)" }}>
+                Listen to {audioStatus.active_device_name}.
+              </div>
+            </div>
+            <HardwareSwitch
+              checked={config.vibe.use_desktop_audio}
+              label="Use Desktop Audio"
+              onClick={() =>
+                updateVibe({ ...config.vibe, use_desktop_audio: !config.vibe.use_desktop_audio })
+              }
+            />
+          </div>
+
           <div className="hw-divider" />
 
+          {/* 2. Visuals & Oscilloscope */}
+          <div>
+            <div className="mb-1 flex justify-between text-xs">
+              <label htmlFor="vibe-opacity-slider" style={{ color: "var(--muted)" }}>
+                Opacity
+              </label>
+              <span className="font-mono-readout" style={{ color: "var(--text)" }}>
+                {Math.round(config.vibe.opacity * 100)}%
+              </span>
+            </div>
+            <input
+              id="vibe-opacity-slider"
+              type="range"
+              min={15}
+              max={100}
+              value={Math.round(config.vibe.opacity * 100)}
+              onChange={(e) => updateVibe({ ...config.vibe, opacity: Number(e.target.value) / 100 })}
+              className="lofi-slider w-full"
+            />
+          </div>
+
+          <div>
+            <div className="mb-1 flex justify-between text-xs">
+              <label htmlFor="vibe-bloom-slider" style={{ color: "var(--muted)" }}>
+                Bloom Intensity
+              </label>
+              <span className="font-mono-readout" style={{ color: "var(--text)" }}>
+                {Math.round(config.vibe.bloom_intensity * 100)}%
+              </span>
+            </div>
+            <input
+              id="vibe-bloom-slider"
+              type="range"
+              min={0}
+              max={150}
+              step={5}
+              value={Math.round(config.vibe.bloom_intensity * 100)}
+              onChange={(e) =>
+                updateVibe({ ...config.vibe, bloom_intensity: Number(e.target.value) / 100 })
+              }
+              className="lofi-slider w-full"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                aria-expanded={showMoreVibe}
+                onClick={() => setShowMoreVibe((v) => !v)}
+                className="flex items-center gap-1.5 text-xs font-medium"
+                style={{ color: "var(--text)" }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="inline-block text-[10px] transition-transform"
+                  style={{
+                    color: "var(--muted)",
+                    transform: showMoreVibe ? "rotate(90deg)" : "rotate(0deg)",
+                  }}
+                >
+                  &#9654;
+                </span>
+                <span>Show More</span>
+              </button>
+              {showMoreVibe && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateVibe({
+                      ...config.vibe,
+                      time_base_ms: 60,
+                      scope_boost: 0,
+                      scope_punch: 1.0,
+                      scope_thickness: 1.0,
+                      scope_size: 1.0,
+                      scope_crop: 0,
+                      scope_x_offset: 0,
+                      scope_y_offset: 0,
+                    })
+                  }
+                  className="text-[11px] font-medium underline-offset-2 hover:underline"
+                  style={{ color: "var(--accent)" }}
+                >
+                  Reset Scope
+                </button>
+              )}
+            </div>
+
+            {showMoreVibe && (
+              <div
+                className="flex flex-col gap-2 rounded-[4px] border p-2.5"
+                style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+              >
+                <div className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
+                  Signal
+                </div>
+
+                <div>
+                  <div className="mb-1 flex justify-between text-xs">
+                    <label htmlFor="vibe-window-slider" style={{ color: "var(--muted)" }}>
+                      Window
+                    </label>
+                    <span className="font-mono-readout" style={{ color: "var(--text)" }}>
+                      {Math.round(config.vibe.time_base_ms)} ms
+                    </span>
+                  </div>
+                  <input
+                    id="vibe-window-slider"
+                    type="range"
+                    min={15}
+                    max={180}
+                    step={5}
+                    value={Math.round(config.vibe.time_base_ms)}
+                    onChange={(e) =>
+                      updateVibe({ ...config.vibe, time_base_ms: Number(e.target.value) })
+                    }
+                    className="lofi-slider w-full"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="mb-1 flex justify-between text-xs">
+                      <label htmlFor="vibe-boost-slider" style={{ color: "var(--muted)" }}>
+                        Boost
+                      </label>
+                      <span className="font-mono-readout text-[11px]" style={{ color: "var(--text)" }}>
+                        {Math.round(config.vibe.scope_boost * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      id="vibe-boost-slider"
+                      type="range"
+                      min={0}
+                      max={200}
+                      step={5}
+                      value={Math.round(config.vibe.scope_boost * 100)}
+                      onChange={(e) =>
+                        updateVibe({ ...config.vibe, scope_boost: Number(e.target.value) / 100 })
+                      }
+                      className="lofi-slider w-full"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="mb-1 flex justify-between text-xs">
+                      <label htmlFor="vibe-punch-slider" style={{ color: "var(--muted)" }}>
+                        Punch
+                      </label>
+                      <span className="font-mono-readout text-[11px]" style={{ color: "var(--text)" }}>
+                        {Math.round(config.vibe.scope_punch * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      id="vibe-punch-slider"
+                      type="range"
+                      min={50}
+                      max={300}
+                      step={5}
+                      value={Math.round(config.vibe.scope_punch * 100)}
+                      onChange={(e) =>
+                        updateVibe({ ...config.vibe, scope_punch: Number(e.target.value) / 100 })
+                      }
+                      className="lofi-slider w-full"
+                    />
+                  </div>
+                </div>
+
+                <div className="hw-divider" />
+                <div className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
+                  Shape
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="mb-1 flex justify-between text-xs">
+                      <label htmlFor="vibe-thickness-slider" style={{ color: "var(--muted)" }}>
+                        Thickness
+                      </label>
+                      <span className="font-mono-readout text-[11px]" style={{ color: "var(--text)" }}>
+                        {Math.round(config.vibe.scope_thickness * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      id="vibe-thickness-slider"
+                      type="range"
+                      min={40}
+                      max={300}
+                      step={5}
+                      value={Math.round(config.vibe.scope_thickness * 100)}
+                      onChange={(e) =>
+                        updateVibe({ ...config.vibe, scope_thickness: Number(e.target.value) / 100 })
+                      }
+                      className="lofi-slider w-full"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="mb-1 flex justify-between text-xs">
+                      <label htmlFor="vibe-size-slider" style={{ color: "var(--muted)" }}>
+                        Size
+                      </label>
+                      <span className="font-mono-readout text-[11px]" style={{ color: "var(--text)" }}>
+                        {Math.round(config.vibe.scope_size * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      id="vibe-size-slider"
+                      type="range"
+                      min={25}
+                      max={175}
+                      step={5}
+                      value={Math.round(config.vibe.scope_size * 100)}
+                      onChange={(e) =>
+                        updateVibe({ ...config.vibe, scope_size: Number(e.target.value) / 100 })
+                      }
+                      className="lofi-slider w-full"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-1 flex justify-between text-xs">
+                    <label htmlFor="vibe-crop-slider" style={{ color: "var(--muted)" }}>
+                      Crop
+                    </label>
+                    <span className="font-mono-readout text-[11px]" style={{ color: "var(--text)" }}>
+                      {Math.round(config.vibe.scope_crop * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    id="vibe-crop-slider"
+                    type="range"
+                    min={0}
+                    max={80}
+                    step={2}
+                    value={Math.round(config.vibe.scope_crop * 100)}
+                    onChange={(e) =>
+                      updateVibe({ ...config.vibe, scope_crop: Number(e.target.value) / 100 })
+                    }
+                    className="lofi-slider w-full"
+                  />
+                </div>
+
+                <div className="hw-divider" />
+                <div className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
+                  Position
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="mb-1 flex justify-between text-xs">
+                      <label htmlFor="vibe-xoff-slider" style={{ color: "var(--muted)" }}>
+                        X Offset
+                      </label>
+                      <span className="font-mono-readout text-[11px]" style={{ color: "var(--text)" }}>
+                        {config.vibe.scope_x_offset > 0 ? "+" : ""}
+                        {Math.round(config.vibe.scope_x_offset * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      id="vibe-xoff-slider"
+                      type="range"
+                      min={-50}
+                      max={50}
+                      step={1}
+                      value={Math.round(config.vibe.scope_x_offset * 100)}
+                      onChange={(e) =>
+                        updateVibe({ ...config.vibe, scope_x_offset: Number(e.target.value) / 100 })
+                      }
+                      className="lofi-slider w-full"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="mb-1 flex justify-between text-xs">
+                      <label htmlFor="vibe-yoff-slider" style={{ color: "var(--muted)" }}>
+                        Y Offset
+                      </label>
+                      <span className="font-mono-readout text-[11px]" style={{ color: "var(--text)" }}>
+                        {config.vibe.scope_y_offset > 0 ? "+" : ""}
+                        {Math.round(config.vibe.scope_y_offset * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      id="vibe-yoff-slider"
+                      type="range"
+                      min={-50}
+                      max={50}
+                      step={1}
+                      value={Math.round(config.vibe.scope_y_offset * 100)}
+                      onChange={(e) =>
+                        updateVibe({ ...config.vibe, scope_y_offset: Number(e.target.value) / 100 })
+                      }
+                      className="lofi-slider w-full"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="hw-divider" />
+
+          {/* 3. Particles */}
+          <div>
+            <div className="mb-1 flex justify-between text-xs">
+              <label htmlFor="vibe-speed-slider" style={{ color: "var(--muted)" }}>
+                Particle Speed
+              </label>
+              <span className="font-mono-readout" style={{ color: "var(--text)" }}>
+                {config.vibe.particle_speed.toFixed(1)}x
+              </span>
+            </div>
+            <input
+              id="vibe-speed-slider"
+              type="range"
+              min={30}
+              max={1000}
+              step={10}
+              value={Math.round(config.vibe.particle_speed * 100)}
+              onChange={(e) =>
+                updateVibe({ ...config.vibe, particle_speed: Number(e.target.value) / 100 })
+              }
+              className="lofi-slider w-full"
+            />
+          </div>
+
+          <div>
+            <div className="mb-1 flex justify-between text-xs">
+              <label htmlFor="vibe-direction-slider" style={{ color: "var(--muted)" }}>
+                Particle Direction
+              </label>
+              <span className="font-mono-readout" style={{ color: "var(--text)" }}>
+                {formatParticleDirection(config.vibe.particle_direction)}
+              </span>
+            </div>
+            <input
+              id="vibe-direction-slider"
+              type="range"
+              min={-1}
+              max={360}
+              step={1}
+              value={
+                config.vibe.particle_direction === null
+                  ? -1
+                  : Math.round(config.vibe.particle_direction)
+              }
+              onChange={(e) => {
+                const raw = Number(e.target.value);
+                updateVibe({
+                  ...config.vibe,
+                  particle_direction: raw < 0 ? null : raw,
+                });
+              }}
+              className="lofi-slider w-full"
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-medium" style={{ color: "var(--text)" }}>
+                Mouse Control
+              </div>
+              <div className="text-[11px]" style={{ color: "var(--muted)" }}>
+                Cursor pushes particles away.
+              </div>
+            </div>
+            <HardwareSwitch
+              checked={config.vibe.mouse_control}
+              label="Mouse Control"
+              onClick={() => updateVibe({ ...config.vibe, mouse_control: !config.vibe.mouse_control })}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-medium" style={{ color: "var(--text)" }}>
+                Reactive
+              </div>
+              <div className="text-[11px]" style={{ color: "var(--muted)" }}>
+                Particles and bloom react to audio peaks.
+              </div>
+            </div>
+            <HardwareSwitch
+              checked={config.vibe.reactive}
+              label="Reactive"
+              onClick={() => updateVibe({ ...config.vibe, reactive: !config.vibe.reactive })}
+            />
+          </div>
+
+          <div className="hw-divider" />
+
+          {/* 4. Colors */}
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium" style={{ color: "var(--text)" }}>
+                Colors
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  updateVibe({
+                    ...config.vibe,
+                    scope_color: null,
+                    scope_color_mode: "solid",
+                    scope_gradient: ["#E89D48", "#F2635F"],
+                    scope_rainbow: false,
+                    particle_color_1: "#FF943E",
+                    particle_color_2: "#5B9BFF",
+                  })
+                }
+                className="text-[11px] font-medium underline-offset-2 hover:underline"
+                style={{ color: "var(--accent)" }}
+              >
+                Reset Defaults
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div className="flex flex-col gap-1 text-[11px]" style={{ color: "var(--muted)" }}>
+                <span>Oscilloscope</span>
+                <button
+                  type="button"
+                  aria-label="Oscilloscope Color"
+                  aria-expanded={showScopePicker}
+                  onClick={() => setShowScopePicker((v) => !v)}
+                  className="relative h-7 w-full overflow-hidden rounded-[4px] border p-0.5"
+                  style={{
+                    borderColor: showScopePicker ? "var(--accent)" : "var(--border)",
+                    opacity: config.vibe.scope_rainbow ? 0.72 : 1,
+                  }}
+                >
+                  <span
+                    className="block h-full w-full rounded-[2px]"
+                    style={{
+                      background: config.vibe.scope_rainbow
+                        ? "linear-gradient(to right, #FF5555, #FFB84D, #4BE38D, #5B9BFF, #B482FF)"
+                        : config.vibe.scope_color_mode === "gradient" &&
+                          config.vibe.scope_gradient.length >= 2
+                        ? `linear-gradient(to right, ${config.vibe.scope_gradient.join(", ")})`
+                        : config.vibe.scope_color ??
+                          VIBE_THEMES.find((t) => t.id === config.theme)?.accent ??
+                          "#E89D48",
+                    }}
+                  />
+                  {config.vibe.scope_rainbow && (
+                    <span
+                      className="absolute inset-0 flex items-center justify-center text-[9px] font-bold uppercase tracking-wider text-black/85"
+                      style={{ textShadow: "0 0 4px rgba(255,255,255,0.65)" }}
+                    >
+                      Rainbow
+                    </span>
+                  )}
+                </button>
+              </div>
+
+              <label className="flex flex-col gap-1 text-[11px]" style={{ color: "var(--muted)" }}>
+                <span>Particles 1</span>
+                <input
+                  aria-label="Particle Color 1"
+                  type="color"
+                  value={config.vibe.particle_color_1}
+                  onChange={(e) => updateVibe({ ...config.vibe, particle_color_1: e.target.value })}
+                  className="h-7 w-full rounded-[4px] border bg-transparent p-0.5"
+                  style={{ borderColor: "var(--border)" }}
+                />
+              </label>
+
+              <label className="flex flex-col gap-1 text-[11px]" style={{ color: "var(--muted)" }}>
+                <span>Particles 2</span>
+                <input
+                  aria-label="Particle Color 2"
+                  type="color"
+                  value={config.vibe.particle_color_2}
+                  onChange={(e) => updateVibe({ ...config.vibe, particle_color_2: e.target.value })}
+                  className="h-7 w-full rounded-[4px] border bg-transparent p-0.5"
+                  style={{ borderColor: "var(--border)" }}
+                />
+              </label>
+            </div>
+
+            {showScopePicker && (
+              <ScopeColorPicker
+                mode={config.vibe.scope_color_mode}
+                solidColor={config.vibe.scope_color}
+                themeAccent={VIBE_THEMES.find((t) => t.id === config.theme)?.accent ?? "#E89D48"}
+                gradientStops={config.vibe.scope_gradient}
+                rainbowActive={config.vibe.scope_rainbow}
+                onChangeMode={(mode) => updateVibe({ ...config.vibe, scope_color_mode: mode })}
+                onChangeSolid={(hex) => updateVibe({ ...config.vibe, scope_color: hex })}
+                onChangeGradient={(stops) =>
+                  updateVibe({ ...config.vibe, scope_gradient: stops })
+                }
+                onClose={() => setShowScopePicker(false)}
+              />
+            )}
+
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-medium" style={{ color: "var(--text)" }}>
+                  Rainbow
+                </div>
+                <div className="text-[11px]" style={{ color: "var(--muted)" }}>
+                  Overrides scope color with rainbow.
+                </div>
+              </div>
+              <HardwareSwitch
+                checked={config.vibe.scope_rainbow}
+                label="Rainbow"
+                onClick={() => updateVibe({ ...config.vibe, scope_rainbow: !config.vibe.scope_rainbow })}
+              />
+            </div>
+          </div>
+
+          <div className="hw-divider" />
+
+          {/* 5. Performance */}
           <div>
             <label htmlFor="vibe-fps-select" className="mb-1 block text-xs font-medium" style={{ color: "var(--muted)" }}>
               Max Framerate
@@ -817,225 +1363,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               label="GPU Acceleration"
               onClick={() => updateVibe({ ...config.vibe, hw_accel: !config.vibe.hw_accel })}
             />
-          </div>
-
-          <div className="hw-divider" />
-
-          <div>
-            <div className="mb-1 flex justify-between text-xs">
-              <label htmlFor="vibe-opacity-slider" style={{ color: "var(--muted)" }}>
-                Opacity
-              </label>
-              <span className="font-mono-readout" style={{ color: "var(--text)" }}>
-                {Math.round(config.vibe.opacity * 100)}%
-              </span>
-            </div>
-            <input
-              id="vibe-opacity-slider"
-              type="range"
-              min={15}
-              max={100}
-              value={Math.round(config.vibe.opacity * 100)}
-              onChange={(e) => updateVibe({ ...config.vibe, opacity: Number(e.target.value) / 100 })}
-              className="lofi-slider w-full"
-            />
-          </div>
-
-          <div>
-            <div className="mb-1 flex justify-between text-xs">
-              <label htmlFor="vibe-timebase-slider" style={{ color: "var(--muted)" }}>
-                Time Base
-              </label>
-              <span className="font-mono-readout" style={{ color: "var(--text)" }}>
-                {Math.round(config.vibe.time_base_ms)} ms
-              </span>
-            </div>
-            <input
-              id="vibe-timebase-slider"
-              type="range"
-              min={15}
-              max={180}
-              step={5}
-              value={Math.round(config.vibe.time_base_ms)}
-              onChange={(e) =>
-                updateVibe({ ...config.vibe, time_base_ms: Number(e.target.value) })
-              }
-              className="lofi-slider w-full"
-            />
-          </div>
-
-          <div>
-            <div className="mb-1 flex justify-between text-xs">
-              <label htmlFor="vibe-bloom-slider" style={{ color: "var(--muted)" }}>
-                Bloom Intensity
-              </label>
-              <span className="font-mono-readout" style={{ color: "var(--text)" }}>
-                {Math.round(config.vibe.bloom_intensity * 100)}%
-              </span>
-            </div>
-            <input
-              id="vibe-bloom-slider"
-              type="range"
-              min={0}
-              max={150}
-              step={5}
-              value={Math.round(config.vibe.bloom_intensity * 100)}
-              onChange={(e) =>
-                updateVibe({ ...config.vibe, bloom_intensity: Number(e.target.value) / 100 })
-              }
-              className="lofi-slider w-full"
-            />
-          </div>
-
-          <div>
-            <div className="mb-1 flex justify-between text-xs">
-              <label htmlFor="vibe-direction-slider" style={{ color: "var(--muted)" }}>
-                Particle Direction
-              </label>
-              <span className="font-mono-readout" style={{ color: "var(--text)" }}>
-                {formatParticleDirection(config.vibe.particle_direction)}
-              </span>
-            </div>
-            <input
-              id="vibe-direction-slider"
-              type="range"
-              min={-1}
-              max={360}
-              step={1}
-              value={
-                config.vibe.particle_direction === null
-                  ? -1
-                  : Math.round(config.vibe.particle_direction)
-              }
-              onChange={(e) => {
-                const raw = Number(e.target.value);
-                updateVibe({
-                  ...config.vibe,
-                  particle_direction: raw < 0 ? null : raw,
-                });
-              }}
-              className="lofi-slider w-full"
-            />
-          </div>
-
-          <div>
-            <div className="mb-1 flex justify-between text-xs">
-              <label htmlFor="vibe-speed-slider" style={{ color: "var(--muted)" }}>
-                Particle Speed
-              </label>
-              <span className="font-mono-readout" style={{ color: "var(--text)" }}>
-                {config.vibe.particle_speed.toFixed(1)}x
-              </span>
-            </div>
-            <input
-              id="vibe-speed-slider"
-              type="range"
-              min={30}
-              max={300}
-              step={10}
-              value={Math.round(config.vibe.particle_speed * 100)}
-              onChange={(e) =>
-                updateVibe({ ...config.vibe, particle_speed: Number(e.target.value) / 100 })
-              }
-              className="lofi-slider w-full"
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <div className="text-xs font-medium" style={{ color: "var(--text)" }}>
-                Reactive
-              </div>
-              <div className="text-[11px]" style={{ color: "var(--muted)" }}>
-                Particles and bloom react to audio peaks.
-              </div>
-            </div>
-            <HardwareSwitch
-              checked={config.vibe.reactive}
-              label="Reactive"
-              onClick={() => updateVibe({ ...config.vibe, reactive: !config.vibe.reactive })}
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-xs font-medium" style={{ color: "var(--text)" }}>
-                Use Desktop Audio
-              </div>
-              <div className="truncate text-[11px]" style={{ color: "var(--muted)" }}>
-                Listen to {audioStatus.active_device_name}.
-              </div>
-            </div>
-            <HardwareSwitch
-              checked={config.vibe.use_desktop_audio}
-              label="Use Desktop Audio"
-              onClick={() =>
-                updateVibe({ ...config.vibe, use_desktop_audio: !config.vibe.use_desktop_audio })
-              }
-            />
-          </div>
-
-          <div className="hw-divider" />
-
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium" style={{ color: "var(--text)" }}>
-                Colors
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  updateVibe({
-                    ...config.vibe,
-                    scope_color: null,
-                    particle_color_1: "#FF943E",
-                    particle_color_2: "#5B9BFF",
-                  })
-                }
-                className="text-[11px] font-medium underline-offset-2 hover:underline"
-                style={{ color: "var(--accent)" }}
-              >
-                Reset Defaults
-              </button>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2">
-              <label className="flex flex-col gap-1 text-[11px]" style={{ color: "var(--muted)" }}>
-                <span>Oscilloscope</span>
-                <input
-                  aria-label="Oscilloscope Color"
-                  type="color"
-                  value={config.vibe.scope_color ?? (VIBE_THEMES.find((t) => t.id === config.theme)?.accent ?? "#E89D48")}
-                  onChange={(e) => updateVibe({ ...config.vibe, scope_color: e.target.value })}
-                  className="h-7 w-full rounded-[4px] border bg-transparent p-0.5"
-                  style={{ borderColor: "var(--border)" }}
-                />
-              </label>
-
-              <label className="flex flex-col gap-1 text-[11px]" style={{ color: "var(--muted)" }}>
-                <span>Particles 1</span>
-                <input
-                  aria-label="Particle Color 1"
-                  type="color"
-                  value={config.vibe.particle_color_1}
-                  onChange={(e) => updateVibe({ ...config.vibe, particle_color_1: e.target.value })}
-                  className="h-7 w-full rounded-[4px] border bg-transparent p-0.5"
-                  style={{ borderColor: "var(--border)" }}
-                />
-              </label>
-
-              <label className="flex flex-col gap-1 text-[11px]" style={{ color: "var(--muted)" }}>
-                <span>Particles 2</span>
-                <input
-                  aria-label="Particle Color 2"
-                  type="color"
-                  value={config.vibe.particle_color_2}
-                  onChange={(e) => updateVibe({ ...config.vibe, particle_color_2: e.target.value })}
-                  className="h-7 w-full rounded-[4px] border bg-transparent p-0.5"
-                  style={{ borderColor: "var(--border)" }}
-                />
-              </label>
-            </div>
           </div>
         </section>
       )}
@@ -1270,18 +1597,23 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         <span className="text-[11px]" style={{ color: "var(--muted)" }}>
           X minimizes to tray
         </span>
-        <button
-          type="button"
-          onClick={() => void api.quitApp()}
-          className="hw-pad px-2.5 py-1 text-xs font-normal"
-          style={{
-            backgroundColor: "var(--lcd)",
-            borderColor: "#E5484D",
-            color: "#F2726D",
-          }}
-        >
-          Quit App
-        </button>
+        <div className="flex items-center gap-2">
+          <span className="font-mono-readout text-[11px]" style={{ color: "var(--muted)" }}>
+            v{pkg.version}
+          </span>
+          <button
+            type="button"
+            onClick={() => void api.quitApp()}
+            className="hw-pad px-2.5 py-1 text-xs font-normal"
+            style={{
+              backgroundColor: "var(--lcd)",
+              borderColor: "#E5484D",
+              color: "#F2726D",
+            }}
+          >
+            Quit App
+          </button>
+        </div>
       </footer>
     </div>
   );

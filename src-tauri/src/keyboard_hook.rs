@@ -1,14 +1,15 @@
 use crate::audio::engine::KeyEventMsg;
 use crossbeam_channel::Sender;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, SetWindowsHookExW,
-    TranslateMessage, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE, WH_KEYBOARD_LL,
-    WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE,
+    WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 struct HookState {
@@ -18,6 +19,7 @@ struct HookState {
 }
 
 static HOOK_STATE: OnceLock<HookState> = OnceLock::new();
+static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 
 unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
@@ -62,6 +64,7 @@ pub fn start_keyboard_listener(tx: Sender<KeyEventMsg>, enabled: Arc<AtomicBool>
     thread::spawn(|| unsafe {
         let mut msg = MSG::default();
         let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+        HOOK_THREAD_ID.store(GetCurrentThreadId(), Ordering::Release);
         let hmod = GetModuleHandleW(None)
             .map(|m| HINSTANCE(m.0))
             .unwrap_or_default();
@@ -70,6 +73,7 @@ pub fn start_keyboard_listener(tx: Sender<KeyEventMsg>, enabled: Arc<AtomicBool>
                 SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), HINSTANCE::default(), 0)
             });
         let Ok(hook) = hook else {
+            HOOK_THREAD_ID.store(0, Ordering::Release);
             return;
         };
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -77,7 +81,17 @@ pub fn start_keyboard_listener(tx: Sender<KeyEventMsg>, enabled: Arc<AtomicBool>
             DispatchMessageW(&msg);
         }
         let _ = UnhookWindowsHookEx(hook);
+        HOOK_THREAD_ID.store(0, Ordering::Release);
     });
+}
+
+pub fn stop_keyboard_listener() {
+    let tid = HOOK_THREAD_ID.swap(0, Ordering::AcqRel);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 #[cfg(test)]

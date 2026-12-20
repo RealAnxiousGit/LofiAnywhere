@@ -9,19 +9,45 @@ use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder,
     WindowEvent,
 };
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowLongW, SetForegroundWindow, SetWindowLongW, SetWindowPos,
-    GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect, SetForegroundWindow,
+    SetWindowLongW, SetWindowPos, GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT,
 };
 
 pub fn vibe_browser_args(hw_accel: bool, vsync: bool) -> &'static str {
     match (hw_accel, vsync) {
-        (true, false) => "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --force-high-performance-gpu --disable-gpu-vsync --disable-frame-rate-limit",
-        (true, true) => "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --force-high-performance-gpu",
-        (false, false) => "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-webgl --disable-webgl2 --disable-gpu-vsync --disable-frame-rate-limit",
-        (false, true) => "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-webgl --disable-webgl2",
+        (true, false) => "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --force-high-performance-gpu --disable-gpu-vsync --disable-frame-rate-limit --disable-renderer-backgrounding --disable-background-timer-throttling --disable-backgrounding-occluded-windows",
+        (true, true) => "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --force-high-performance-gpu --disable-renderer-backgrounding --disable-background-timer-throttling --disable-backgrounding-occluded-windows",
+        (false, false) => "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-webgl --disable-webgl2 --disable-gpu-vsync --disable-frame-rate-limit --disable-renderer-backgrounding --disable-background-timer-throttling --disable-backgrounding-occluded-windows",
+        (false, true) => "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-webgl --disable-webgl2 --disable-renderer-backgrounding --disable-background-timer-throttling --disable-backgrounding-occluded-windows",
+    }
+}
+
+pub fn normalized_vibe_cursor(app: &AppHandle) -> Option<(f32, f32)> {
+    let win = app.get_webview_window("vibe")?;
+    let raw_hwnd = win.hwnd().ok()?;
+    let hwnd = HWND(raw_hwnd.0 as *mut _);
+    unsafe {
+        let mut pt = POINT::default();
+        let mut rect = RECT::default();
+        if GetCursorPos(&mut pt).is_err() || GetWindowRect(hwnd, &mut rect).is_err() {
+            return None;
+        }
+        let w = (rect.right - rect.left) as f32;
+        let h = (rect.bottom - rect.top) as f32;
+        if w <= 1.0 || h <= 1.0 {
+            return None;
+        }
+        let nx = (pt.x - rect.left) as f32 / w;
+        let ny = (pt.y - rect.top) as f32 / h;
+        if (-0.05..=1.05).contains(&nx) && (-0.05..=1.05).contains(&ny) {
+            Some((nx.clamp(0.0, 1.0), ny.clamp(0.0, 1.0)))
+        } else {
+            None
+        }
     }
 }
 
@@ -198,15 +224,19 @@ fn apply_vibe_zorder_and_styles(
 /// never synchronously on the main UI thread where WebView2 builder deadlocks on Windows.
 pub fn toggle_vibe_mode(app: &AppHandle, enable: bool) -> Result<bool, String> {
     let ctrl = app.state::<AppControlState>();
+    let _op_lock = ctrl.vibe_op_lock.lock();
 
     if !enable {
-        for _ in 0..60 {
-            if !ctrl.vibe_busy.load(Ordering::Acquire) {
-                break;
-            }
-            thread::sleep(Duration::from_millis(25));
-        }
         destroy_vibe_window(app);
+        return Ok(false);
+    }
+
+    enable_vibe_locked(app)
+}
+
+fn enable_vibe_locked(app: &AppHandle) -> Result<bool, String> {
+    let ctrl = app.state::<AppControlState>();
+    if ctrl.should_quit.load(Ordering::Acquire) {
         return Ok(false);
     }
 
@@ -401,6 +431,13 @@ pub fn refresh_vibe_window(app: &AppHandle, recreate_if_hw_changed: bool) {
     if recreate_if_hw_changed {
         let app_clone = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
+            let ctrl = app_clone.state::<AppControlState>();
+            let _op_lock = ctrl.vibe_op_lock.lock();
+            if ctrl.should_quit.load(Ordering::Acquire)
+                || !ctrl.vibe_active.load(Ordering::Acquire)
+            {
+                return;
+            }
             if let Some(win) = app_clone.get_webview_window("vibe") {
                 let _ = win.hide();
                 let _ = win.destroy();
@@ -411,12 +448,12 @@ pub fn refresh_vibe_window(app: &AppHandle, recreate_if_hw_changed: bool) {
                 }
                 thread::sleep(Duration::from_millis(25));
             }
-            if app_clone
-                .state::<AppControlState>()
-                .vibe_active
-                .load(Ordering::Acquire)
+            // Let WebView2 finish releasing data_dir file locks before recreating the window.
+            thread::sleep(Duration::from_millis(200));
+            if !ctrl.should_quit.load(Ordering::Acquire)
+                && ctrl.vibe_active.load(Ordering::Acquire)
             {
-                let _ = toggle_vibe_mode(&app_clone, true);
+                let _ = enable_vibe_locked(&app_clone);
             }
         });
         return;
@@ -452,6 +489,18 @@ mod tests {
                 } else {
                     assert!(args.contains("--disable-webgl"));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn vibe_browser_args_disables_background_throttling() {
+        for hw in [true, false] {
+            for vsync in [true, false] {
+                let args = vibe_browser_args(hw, vsync);
+                assert!(args.contains("--disable-renderer-backgrounding"));
+                assert!(args.contains("--disable-background-timer-throttling"));
+                assert!(args.contains("--disable-backgrounding-occluded-windows"));
             }
         }
     }

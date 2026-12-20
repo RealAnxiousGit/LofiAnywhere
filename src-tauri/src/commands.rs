@@ -6,7 +6,8 @@ use crate::audio::recorder::{build_default_export_path, export_pcm_to_target, Ac
 use crate::audio::theory::{decode_vibe_seed, voice_lead_progression};
 use crate::audio::AudioHost;
 use crate::config::{
-    eq_preset_bands, AppConfig, AudioOutputConfig, KeybindsConfig, SessionsConfig, VibeModeConfig,
+    eq_preset_bands, sanitize_scope_gradient, AppConfig, AudioOutputConfig, KeybindsConfig,
+    SessionsConfig, VibeModeConfig,
 };
 use crate::hotkeys::sync_hotkeys;
 use crate::notify::{reveal_file_in_explorer, show_saved_notification};
@@ -73,10 +74,23 @@ pub struct VibeFramePayload {
     pub vsync: bool,
     pub is_playing: bool,
     pub scope_color: Option<String>,
+    pub scope_color_mode: String,
+    pub scope_gradient: Vec<String>,
+    pub scope_rainbow: bool,
+    pub scope_punch: f32,
+    pub scope_boost: f32,
+    pub scope_thickness: f32,
+    pub scope_size: f32,
+    pub scope_crop: f32,
+    pub scope_x_offset: f32,
+    pub scope_y_offset: f32,
     pub particle_color_1: String,
     pub particle_color_2: String,
     pub particle_speed: f32,
     pub particle_direction: Option<f32>,
+    pub mouse_control: bool,
+    pub cursor_x: Option<f32>,
+    pub cursor_y: Option<f32>,
     pub reactive: bool,
     pub audio_energy: f32,
     pub kick_energy: f32,
@@ -107,7 +121,7 @@ pub fn get_initial_state(
         config: audio.config.lock().clone(),
         playback: audio.snapshot(),
         audio_status: audio.output_status(),
-        devices: audio.list_devices(),
+        devices: audio.cached_devices(),
         vibe_active: ctrl.vibe_active.load(Ordering::Acquire),
         recording: rec.recording,
         count_in_waiting: rec.count_in_waiting,
@@ -128,20 +142,28 @@ pub fn get_visualizer_frame(audio: State<'_, AudioHost>) -> Vec<f32> {
 }
 
 #[tauri::command]
-pub fn get_vibe_frame(audio: State<'_, AudioHost>) -> VibeFramePayload {
+pub async fn get_vibe_frame(app: AppHandle, audio: State<'_, AudioHost>) -> Result<VibeFramePayload, String> {
     let cfg = audio.config.lock().clone();
     let time_base_ms = cfg.vibe.time_base_ms.clamp(15.0, 180.0);
+    let scope_boost = cfg.vibe.scope_boost.clamp(0.0, 2.0);
     let (wave, audio_energy, kick_energy, is_playing) = if cfg.vibe.use_desktop_audio {
-        let w = audio.desktop_oscilloscope_frame_ms(time_base_ms);
+        let w = audio.desktop_oscilloscope_frame_ms(time_base_ms, scope_boost);
         let (e, k) = audio.desktop_vibe_energy();
         (w, e, k, true)
     } else {
-        let w = audio.oscilloscope_frame_ms(time_base_ms);
-        let (e, k) = audio.vibe_energy();
-        let snap = audio.snapshot();
-        (w, e, k, snap.is_playing && !snap.is_muted)
+        audio.vibe_audio_snapshot(time_base_ms, scope_boost)
     };
-    VibeFramePayload {
+    let cursor = if cfg.vibe.mouse_control {
+        crate::vibe::normalized_vibe_cursor(&app)
+    } else {
+        None
+    };
+    let scope_color_mode = if cfg.vibe.scope_color_mode == "gradient" {
+        "gradient".to_string()
+    } else {
+        "solid".to_string()
+    };
+    Ok(VibeFramePayload {
         wave: wave.to_vec(),
         theme: cfg.theme,
         hw_accel: cfg.vibe.hw_accel,
@@ -156,14 +178,27 @@ pub fn get_vibe_frame(audio: State<'_, AudioHost>) -> VibeFramePayload {
         vsync: cfg.vibe.vsync,
         is_playing,
         scope_color: cfg.vibe.scope_color,
+        scope_color_mode,
+        scope_gradient: sanitize_scope_gradient(&cfg.vibe.scope_gradient),
+        scope_rainbow: cfg.vibe.scope_rainbow,
+        scope_punch: cfg.vibe.scope_punch.clamp(0.5, 3.0),
+        scope_boost,
+        scope_thickness: cfg.vibe.scope_thickness.clamp(0.4, 3.0),
+        scope_size: cfg.vibe.scope_size.clamp(0.25, 1.75),
+        scope_crop: cfg.vibe.scope_crop.clamp(0.0, 0.80),
+        scope_x_offset: cfg.vibe.scope_x_offset.clamp(-0.50, 0.50),
+        scope_y_offset: cfg.vibe.scope_y_offset.clamp(-0.50, 0.50),
         particle_color_1: cfg.vibe.particle_color_1,
         particle_color_2: cfg.vibe.particle_color_2,
-        particle_speed: cfg.vibe.particle_speed.clamp(0.3, 3.0),
+        particle_speed: cfg.vibe.particle_speed.clamp(0.3, 10.0),
         particle_direction: cfg.vibe.particle_direction.map(|d| d.rem_euclid(360.0)),
+        mouse_control: cfg.vibe.mouse_control,
+        cursor_x: cursor.map(|c| c.0),
+        cursor_y: cursor.map(|c| c.1),
         reactive: cfg.vibe.reactive,
         audio_energy,
         kick_energy,
-    }
+    })
 }
 
 #[tauri::command]
@@ -330,7 +365,7 @@ pub fn set_custom_progression(
         config: cfg,
         playback,
         audio_status: audio.output_status(),
-        devices: audio.list_devices(),
+        devices: audio.cached_devices(),
         vibe_active: ctrl.vibe_active.load(Ordering::Acquire),
         recording: rec.recording,
         count_in_waiting: rec.count_in_waiting,
@@ -381,7 +416,7 @@ pub fn apply_vibe_seed(
         config: cfg,
         playback,
         audio_status: audio.output_status(),
-        devices: audio.list_devices(),
+        devices: audio.cached_devices(),
         vibe_active: ctrl.vibe_active.load(Ordering::Acquire),
         recording: rec.recording,
         count_in_waiting: rec.count_in_waiting,
@@ -455,8 +490,11 @@ pub async fn toggle_vibe(app: AppHandle, enable: bool) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn exit_screensaver(app: AppHandle) {
-    exit_screensaver_to_top(&app);
+pub async fn exit_screensaver(app: AppHandle) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        exit_screensaver_to_top(&app);
+    })
+    .await;
 }
 
 #[tauri::command]
@@ -483,7 +521,20 @@ pub async fn update_vibe_settings(
             0 | 30 | 60 | 90 | 120 => c.vibe.max_fps,
             _ => 60,
         };
-        c.vibe.particle_speed = c.vibe.particle_speed.clamp(0.3, 3.0);
+        c.vibe.scope_color_mode = if c.vibe.scope_color_mode == "gradient" {
+            "gradient".to_string()
+        } else {
+            "solid".to_string()
+        };
+        c.vibe.scope_gradient = sanitize_scope_gradient(&c.vibe.scope_gradient);
+        c.vibe.scope_punch = c.vibe.scope_punch.clamp(0.5, 3.0);
+        c.vibe.scope_boost = c.vibe.scope_boost.clamp(0.0, 2.0);
+        c.vibe.scope_thickness = c.vibe.scope_thickness.clamp(0.4, 3.0);
+        c.vibe.scope_size = c.vibe.scope_size.clamp(0.25, 1.75);
+        c.vibe.scope_crop = c.vibe.scope_crop.clamp(0.0, 0.80);
+        c.vibe.scope_x_offset = c.vibe.scope_x_offset.clamp(-0.50, 0.50);
+        c.vibe.scope_y_offset = c.vibe.scope_y_offset.clamp(-0.50, 0.50);
+        c.vibe.particle_speed = c.vibe.particle_speed.clamp(0.3, 10.0);
         c.vibe.particle_direction = c.vibe.particle_direction.map(|d| d.rem_euclid(360.0));
     });
     refresh_vibe_window(

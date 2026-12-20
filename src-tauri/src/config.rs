@@ -190,6 +190,37 @@ fn default_time_base_ms() -> f32 {
     60.0
 }
 
+fn default_scope_color_mode() -> String {
+    "solid".to_string()
+}
+
+pub fn default_scope_gradient() -> Vec<String> {
+    vec!["#E89D48".to_string(), "#F2635F".to_string()]
+}
+
+fn default_unit_scale() -> f32 {
+    1.0
+}
+
+fn is_valid_hex_color(s: &str) -> bool {
+    let bytes = s.trim().as_bytes();
+    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn sanitize_scope_gradient(stops: &[String]) -> Vec<String> {
+    let cleaned: Vec<String> = stops
+        .iter()
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| is_valid_hex_color(s))
+        .take(4)
+        .collect();
+    if cleaned.len() >= 2 {
+        cleaned
+    } else {
+        default_scope_gradient()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct VibeModeConfig {
@@ -205,6 +236,26 @@ pub struct VibeModeConfig {
     #[serde(default)]
     pub vsync: bool,
     pub scope_color: Option<String>,
+    #[serde(default = "default_scope_color_mode")]
+    pub scope_color_mode: String,
+    #[serde(default = "default_scope_gradient")]
+    pub scope_gradient: Vec<String>,
+    #[serde(default)]
+    pub scope_rainbow: bool,
+    #[serde(default = "default_unit_scale")]
+    pub scope_punch: f32,
+    #[serde(default)]
+    pub scope_boost: f32,
+    #[serde(default = "default_unit_scale")]
+    pub scope_thickness: f32,
+    #[serde(default = "default_unit_scale")]
+    pub scope_size: f32,
+    #[serde(default)]
+    pub scope_crop: f32,
+    #[serde(default)]
+    pub scope_x_offset: f32,
+    #[serde(default)]
+    pub scope_y_offset: f32,
     #[serde(default = "default_particle_color_1")]
     pub particle_color_1: String,
     #[serde(default = "default_particle_color_2")]
@@ -213,6 +264,8 @@ pub struct VibeModeConfig {
     pub particle_speed: f32,
     #[serde(default)]
     pub particle_direction: Option<f32>,
+    #[serde(default)]
+    pub mouse_control: bool,
     #[serde(default)]
     pub reactive: bool,
     #[serde(default)]
@@ -230,10 +283,21 @@ impl Default for VibeModeConfig {
             max_fps: default_max_fps(),
             vsync: false,
             scope_color: None,
+            scope_color_mode: default_scope_color_mode(),
+            scope_gradient: default_scope_gradient(),
+            scope_rainbow: false,
+            scope_punch: 1.0,
+            scope_boost: 0.0,
+            scope_thickness: 1.0,
+            scope_size: 1.0,
+            scope_crop: 0.0,
+            scope_x_offset: 0.0,
+            scope_y_offset: 0.0,
             particle_color_1: default_particle_color_1(),
             particle_color_2: default_particle_color_2(),
             particle_speed: default_particle_speed(),
             particle_direction: None,
+            mouse_control: false,
             reactive: false,
             use_desktop_audio: false,
         }
@@ -397,6 +461,39 @@ mod tests {
         assert!(!cfg.vibe.vsync);
         assert!(!cfg.vibe.use_desktop_audio);
         assert!(!cfg.glass_window);
+    }
+
+    #[test]
+    fn vibe_config_v122_json_deserializes_with_v130_defaults() {
+        let raw = r##"{"vibe":{"hw_accel":true,"layer":"screensaver","opacity":0.75,"time_base_ms":80.0,"bloom_intensity":0.9,"max_fps":120,"vsync":true,"scope_color":"#34D399","particle_color_1":"#FF943E","particle_color_2":"#5B9BFF","particle_speed":1.4,"particle_direction":90.0,"reactive":true,"use_desktop_audio":true}}"##;
+        let cfg: AppConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(cfg.vibe.scope_color_mode, "solid");
+        assert_eq!(cfg.vibe.scope_gradient, vec!["#E89D48", "#F2635F"]);
+        assert!(!cfg.vibe.scope_rainbow);
+        assert!((cfg.vibe.scope_punch - 1.0).abs() < 1e-4);
+        assert!((cfg.vibe.scope_boost - 0.0).abs() < 1e-4);
+        assert!((cfg.vibe.scope_thickness - 1.0).abs() < 1e-4);
+        assert!((cfg.vibe.scope_size - 1.0).abs() < 1e-4);
+        assert!((cfg.vibe.scope_crop - 0.0).abs() < 1e-4);
+        assert!((cfg.vibe.scope_x_offset - 0.0).abs() < 1e-4);
+        assert!((cfg.vibe.scope_y_offset - 0.0).abs() < 1e-4);
+        assert!(!cfg.vibe.mouse_control);
+        assert_eq!(cfg.vibe.layer, "screensaver");
+        assert_eq!(cfg.vibe.max_fps, 120);
+        assert_eq!(
+            sanitize_scope_gradient(&["#112233".into(), "bad".into()]),
+            vec!["#E89D48", "#F2635F"]
+        );
+        assert_eq!(
+            sanitize_scope_gradient(&[
+                "#112233".into(),
+                "#445566".into(),
+                "#778899".into(),
+                "#aabbcc".into(),
+                "#ddeeff".into()
+            ]),
+            vec!["#112233", "#445566", "#778899", "#AABBCC"]
+        );
     }
 
     #[test]

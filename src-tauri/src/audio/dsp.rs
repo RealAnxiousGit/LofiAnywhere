@@ -381,11 +381,15 @@ impl MasterDsp {
     }
 
     pub fn oscilloscope_snapshot(&self) -> [f32; OSCILLOSCOPE_LEN] {
-        self.oscilloscope_snapshot_ms(60.0)
+        self.oscilloscope_snapshot_ms(60.0, 0.0)
     }
 
-    pub fn oscilloscope_snapshot_ms(&self, window_ms: f32) -> [f32; OSCILLOSCOPE_LEN] {
-        snapshot_oscilloscope_ring(&self.osc_ring, self.osc_pos, self.sr, window_ms)
+    pub fn oscilloscope_snapshot_ms(
+        &self,
+        window_ms: f32,
+        bass_boost: f32,
+    ) -> [f32; OSCILLOSCOPE_LEN] {
+        snapshot_oscilloscope_ring(&self.osc_ring, self.osc_pos, self.sr, window_ms, bass_boost)
     }
 }
 
@@ -394,6 +398,7 @@ pub fn snapshot_oscilloscope_ring(
     osc_pos: usize,
     sr: f32,
     window_ms: f32,
+    bass_boost: f32,
 ) -> [f32; OSCILLOSCOPE_LEN] {
     let raw_len = ring.len();
     if raw_len < OSCILLOSCOPE_LEN || sr <= 0.0 {
@@ -420,6 +425,27 @@ pub fn snapshot_oscilloscope_ring(
         }
     }
 
+    let boost = bass_boost.clamp(0.0, 2.0);
+    let boosted_buf = if boost > 0.001 {
+        let alpha = 1.0 - (-TAU * 120.0 / sr.max(8000.0)).exp();
+        let mut lp = 0.0_f32;
+        let warmup = 64usize.min(raw_len);
+        for w in (1..=warmup).rev() {
+            let s = ring[(aligned_start + raw_len - w) % raw_len];
+            lp += (s - lp) * alpha;
+        }
+        let mut buf = Vec::with_capacity(win_samples);
+        for rel in 0..win_samples {
+            let s = ring[(aligned_start + rel) % raw_len];
+            lp += (s - lp) * alpha;
+            let val = s + lp * boost * 2.4;
+            buf.push(1.5 * (val / 1.5).tanh());
+        }
+        Some(buf)
+    } else {
+        None
+    };
+
     let mut out = [0.0_f32; OSCILLOSCOPE_LEN];
     let step = (win_samples - 1) as f32 / (OSCILLOSCOPE_LEN - 1) as f32;
     let half_win = ((step * 0.55).round() as usize).clamp(1, 24);
@@ -434,7 +460,11 @@ pub fn snapshot_oscilloscope_ring(
         for off in -hw..=hw {
             let rel = (center + off).clamp(0, max_idx) as usize;
             let w = 1.0 - (off.unsigned_abs() as f32 / denom);
-            sum += ring[(aligned_start + rel) % raw_len] * w;
+            let sample = match boosted_buf.as_deref() {
+                Some(buf) => buf[rel],
+                None => ring[(aligned_start + rel) % raw_len],
+            };
+            sum += sample * w;
             weight_sum += w;
         }
         *slot = if weight_sum > 0.0 {
@@ -587,8 +617,8 @@ mod tests {
             dsp.osc_pos = (dsp.osc_pos + 1) % OSC_RAW_LEN;
         }
 
-        let short = dsp.oscilloscope_snapshot_ms(15.0);
-        let long = dsp.oscilloscope_snapshot_ms(120.0);
+        let short = dsp.oscilloscope_snapshot_ms(15.0, 0.0);
+        let long = dsp.oscilloscope_snapshot_ms(120.0, 0.0);
 
         // Rising zero-crossing trigger aligns start near 0 rising positive
         assert!(short[0] > 0.0 && short[0] < 0.35, "Expected rising crossing near start: {}", short[0]);
@@ -623,8 +653,8 @@ mod tests {
             spiky_dsp.osc_pos = (spiky_dsp.osc_pos + 1) % OSC_RAW_LEN;
         }
 
-        let clean = clean_dsp.oscilloscope_snapshot_ms(60.0);
-        let spiky = spiky_dsp.oscilloscope_snapshot_ms(60.0);
+        let clean = clean_dsp.oscilloscope_snapshot_ms(60.0, 0.0);
+        let spiky = spiky_dsp.oscilloscope_snapshot_ms(60.0, 0.0);
         assert!(spiky.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
 
         // 0.55 raw impulse should be strongly attenuated to follow the smooth 200 Hz contour
@@ -636,6 +666,37 @@ mod tests {
         assert!(
             max_spike_deviation < 0.08,
             "Expected anti-aliasing to suppress 0.55 spikes below 0.08 deviation, got {max_spike_deviation}"
+        );
+    }
+
+    #[test]
+    fn oscilloscope_bass_boost_amplifies_60hz_more_than_1500hz() {
+        let sr = 48000.0;
+        let cfg = AppConfig::default();
+        let mut low_dsp = MasterDsp::new(sr, &cfg);
+        let mut high_dsp = MasterDsp::new(sr, &cfg);
+        for i in 0..16000 {
+            low_dsp.osc_ring[low_dsp.osc_pos] = ((i as f32 / sr) * 60.0 * TAU).sin() * 0.25;
+            low_dsp.osc_pos = (low_dsp.osc_pos + 1) % OSC_RAW_LEN;
+
+            high_dsp.osc_ring[high_dsp.osc_pos] = ((i as f32 / sr) * 1500.0 * TAU).sin() * 0.25;
+            high_dsp.osc_pos = (high_dsp.osc_pos + 1) % OSC_RAW_LEN;
+        }
+        let rms = |buf: &[f32]| (buf.iter().map(|v| v * v).sum::<f32>() / buf.len() as f32).sqrt();
+
+        let low_dry = low_dsp.oscilloscope_snapshot_ms(60.0, 0.0);
+        let low_boost = low_dsp.oscilloscope_snapshot_ms(60.0, 1.5);
+        let high_dry = high_dsp.oscilloscope_snapshot_ms(60.0, 0.0);
+        let high_boost = high_dsp.oscilloscope_snapshot_ms(60.0, 1.5);
+
+        assert!(low_boost.iter().all(|v| v.is_finite() && v.abs() <= 1.5));
+        assert!(high_boost.iter().all(|v| v.is_finite() && v.abs() <= 1.5));
+
+        let low_gain = rms(&low_boost) / rms(&low_dry).max(1e-5);
+        let high_gain = rms(&high_boost) / rms(&high_dry).max(1e-5);
+        assert!(
+            low_gain > 2.2 && low_gain > high_gain * 1.8,
+            "Expected bass boost to lift 60Hz far above 1500Hz: low_gain={low_gain} high_gain={high_gain}"
         );
     }
 }
