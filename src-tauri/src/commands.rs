@@ -10,11 +10,15 @@ use crate::config::{
     SessionsConfig, VibeModeConfig,
 };
 use crate::hotkeys::sync_hotkeys;
+use crate::keystroke_bridge::{
+    read_preset_json, send_bridge_cmd, write_preset_json, KeystrokeBridgeState,
+};
 use crate::notify::{reveal_file_in_explorer, show_saved_notification};
 use crate::updater::{
     download_and_stage_update, spawn_updater_helper, UpdateInfo, UpdateState,
 };
 use crate::vibe::{exit_screensaver_to_top, refresh_vibe_window, toggle_vibe_mode};
+use crate::wallpaper_shake::{WallpaperShakeState, WallpaperStatusPayload};
 use crate::window::{
     apply_glass_window, finalize_hide_overlay, quit_application, request_close_overlay,
     AppControlState,
@@ -91,6 +95,9 @@ pub struct VibeFramePayload {
     pub mouse_control: bool,
     pub cursor_x: Option<f32>,
     pub cursor_y: Option<f32>,
+    pub screen_shake: bool,
+    pub shake_x: f32,
+    pub shake_y: f32,
     pub reactive: bool,
     pub audio_energy: f32,
     pub kick_energy: f32,
@@ -158,6 +165,11 @@ pub async fn get_vibe_frame(app: AppHandle, audio: State<'_, AudioHost>) -> Resu
     } else {
         None
     };
+    let (shake_x, shake_y) = if cfg.vibe.screen_shake {
+        app.state::<WallpaperShakeState>().current_offset()
+    } else {
+        (0.0, 0.0)
+    };
     let scope_color_mode = if cfg.vibe.scope_color_mode == "gradient" {
         "gradient".to_string()
     } else {
@@ -195,6 +207,9 @@ pub async fn get_vibe_frame(app: AppHandle, audio: State<'_, AudioHost>) -> Resu
         mouse_control: cfg.vibe.mouse_control,
         cursor_x: cursor.map(|c| c.0),
         cursor_y: cursor.map(|c| c.1),
+        screen_shake: cfg.vibe.screen_shake,
+        shake_x,
+        shake_y,
         reactive: cfg.vibe.reactive,
         audio_energy,
         kick_energy,
@@ -484,9 +499,12 @@ pub fn update_appearance(
 
 #[tauri::command]
 pub async fn toggle_vibe(app: AppHandle, enable: bool) -> Result<bool, String> {
-    tauri::async_runtime::spawn_blocking(move || toggle_vibe_mode(&app, enable))
+    let app_clone = app.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || toggle_vibe_mode(&app_clone, enable))
         .await
-        .map_err(|e| format!("Vibe Mode task panicked: {e}"))?
+        .map_err(|e| format!("Vibe Mode task panicked: {e}"))??;
+    app.state::<WallpaperShakeState>().sync_now();
+    Ok(res)
 }
 
 #[tauri::command]
@@ -536,7 +554,11 @@ pub async fn update_vibe_settings(
         c.vibe.scope_y_offset = c.vibe.scope_y_offset.clamp(-0.50, 0.50);
         c.vibe.particle_speed = c.vibe.particle_speed.clamp(0.3, 10.0);
         c.vibe.particle_direction = c.vibe.particle_direction.map(|d| d.rem_euclid(360.0));
+        c.vibe.shake_intensity = c.vibe.shake_intensity.clamp(0.0, 2.0);
+        c.vibe.shake_sensitivity = c.vibe.shake_sensitivity.clamp(0.5, 2.0);
+        c.vibe.shake_decay = c.vibe.shake_decay.clamp(0.5, 2.0);
     });
+    app.state::<WallpaperShakeState>().sync_now();
     refresh_vibe_window(
         &app,
         prev_hw != cfg.vibe.hw_accel || prev_vsync != cfg.vibe.vsync,
@@ -547,6 +569,134 @@ pub async fn update_vibe_settings(
         .load(Ordering::Acquire);
     audio.sync_desktop_loopback(vibe_on);
     Ok(cfg)
+}
+
+#[tauri::command]
+pub fn get_wallpaper_status(shake: State<'_, WallpaperShakeState>) -> WallpaperStatusPayload {
+    shake.status()
+}
+
+#[tauri::command]
+pub async fn scan_wallpaper_engine(app: AppHandle) -> Result<WallpaperStatusPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<WallpaperShakeState>().scan_wpe_now())
+        .await
+        .map_err(|e| format!("Wallpaper Engine scan panicked: {e}"))
+}
+
+#[tauri::command]
+pub fn launch_wallpaper_engine(app: AppHandle) {
+    app.state::<WallpaperShakeState>().launch_wallpaper_engine(app.clone());
+}
+
+#[tauri::command]
+pub async fn get_keystroke_available(
+    app: AppHandle,
+    ks: State<'_, KeystrokeBridgeState>,
+) -> Result<bool, String> {
+    let now = tauri::async_runtime::spawn_blocking(crate::keystroke_bridge::is_keystroke_connected)
+        .await
+        .map_err(|e| format!("Keystroke availability check failed: {e}"))?;
+    let prev = ks.connected.swap(now, Ordering::AcqRel);
+    if now != prev {
+        let _ = app.emit("keystroke:availability", now);
+    }
+    Ok(now)
+}
+
+#[tauri::command]
+pub async fn get_keystroke_state() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let resp = send_bridge_cmd(serde_json::json!({ "cmd": "get_state" }))?;
+        resp.get("state")
+            .cloned()
+            .ok_or_else(|| "Missing state in Keystroke bridge response.".to_string())
+    })
+    .await
+    .map_err(|e| format!("Keystroke state task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn set_keystroke_config(config: serde_json::Value) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let resp = send_bridge_cmd(serde_json::json!({ "cmd": "set_config", "config": config }))?;
+        resp.get("state")
+            .cloned()
+            .ok_or_else(|| "Missing state in Keystroke bridge response.".to_string())
+    })
+    .await
+    .map_err(|e| format!("Keystroke config task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn save_keystroke_preset(
+    preset: serde_json::Value,
+    select: bool,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let resp = send_bridge_cmd(serde_json::json!({
+            "cmd": "save_custom_preset",
+            "preset": preset,
+            "select": select,
+        }))?;
+        resp.get("state")
+            .cloned()
+            .ok_or_else(|| "Missing state in Keystroke bridge response.".to_string())
+    })
+    .await
+    .map_err(|e| format!("Keystroke save preset task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn delete_keystroke_preset(id: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let resp = send_bridge_cmd(serde_json::json!({
+            "cmd": "delete_custom_preset",
+            "id": id,
+        }))?;
+        resp.get("state")
+            .cloned()
+            .ok_or_else(|| "Missing state in Keystroke bridge response.".to_string())
+    })
+    .await
+    .map_err(|e| format!("Keystroke delete preset task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn keystroke_action(
+    app: AppHandle,
+    action: String,
+    enabled: Option<bool>,
+) -> Result<Option<serde_json::Value>, String> {
+    let payload = match action.as_str() {
+        "test_sound" => serde_json::json!({ "cmd": "test_sound" }),
+        "open_editor" => serde_json::json!({ "cmd": "open_editor" }),
+        "open_folder" => serde_json::json!({ "cmd": "open_folder" }),
+        "snap_to_tray" => serde_json::json!({ "cmd": "snap_to_tray" }),
+        "set_startup" => serde_json::json!({ "cmd": "set_startup", "enabled": enabled.unwrap_or(false) }),
+        "quit" => serde_json::json!({ "cmd": "quit" }),
+        _ => return Err(format!("Unknown Keystroke action: {action}")),
+    };
+    let is_quit = action == "quit";
+    let resp = tauri::async_runtime::spawn_blocking(move || send_bridge_cmd(payload))
+        .await
+        .map_err(|e| format!("Keystroke action task failed: {e}"))??;
+    if is_quit {
+        app.state::<KeystrokeBridgeState>()
+            .connected
+            .store(false, Ordering::Release);
+        let _ = app.emit("keystroke:availability", false);
+    }
+    Ok(resp.get("state").cloned())
+}
+
+#[tauri::command]
+pub fn read_keystroke_preset_file(path: String) -> Result<String, String> {
+    read_preset_json(&path)
+}
+
+#[tauri::command]
+pub fn write_keystroke_preset_file(path: String, content: String) -> Result<(), String> {
+    write_preset_json(&path, &content)
 }
 
 #[tauri::command]

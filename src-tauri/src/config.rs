@@ -267,6 +267,14 @@ pub struct VibeModeConfig {
     #[serde(default)]
     pub mouse_control: bool,
     #[serde(default)]
+    pub screen_shake: bool,
+    #[serde(default = "default_unit_scale")]
+    pub shake_intensity: f32,
+    #[serde(default = "default_unit_scale")]
+    pub shake_sensitivity: f32,
+    #[serde(default = "default_unit_scale")]
+    pub shake_decay: f32,
+    #[serde(default)]
     pub reactive: bool,
     #[serde(default)]
     pub use_desktop_audio: bool,
@@ -298,6 +306,10 @@ impl Default for VibeModeConfig {
             particle_speed: default_particle_speed(),
             particle_direction: None,
             mouse_control: false,
+            screen_shake: false,
+            shake_intensity: 1.0,
+            shake_sensitivity: 1.0,
+            shake_decay: 1.0,
             reactive: false,
             use_desktop_audio: false,
         }
@@ -478,6 +490,10 @@ mod tests {
         assert!((cfg.vibe.scope_x_offset - 0.0).abs() < 1e-4);
         assert!((cfg.vibe.scope_y_offset - 0.0).abs() < 1e-4);
         assert!(!cfg.vibe.mouse_control);
+        assert!(!cfg.vibe.screen_shake);
+        assert!((cfg.vibe.shake_intensity - 1.0).abs() < 1e-4);
+        assert!((cfg.vibe.shake_sensitivity - 1.0).abs() < 1e-4);
+        assert!((cfg.vibe.shake_decay - 1.0).abs() < 1e-4);
         assert_eq!(cfg.vibe.layer, "screensaver");
         assert_eq!(cfg.vibe.max_fps, 120);
         assert_eq!(
@@ -494,6 +510,18 @@ mod tests {
             ]),
             vec!["#112233", "#445566", "#778899", "#AABBCC"]
         );
+    }
+
+    #[test]
+    fn vibe_config_v130_json_deserializes_with_v140_shake_defaults() {
+        let raw = r##"{"vibe":{"hw_accel":true,"layer":"top","opacity":0.7,"scope_rainbow":true,"mouse_control":true}}"##;
+        let cfg: AppConfig = serde_json::from_str(raw).unwrap();
+        assert!(cfg.vibe.scope_rainbow);
+        assert!(cfg.vibe.mouse_control);
+        assert!(!cfg.vibe.screen_shake);
+        assert!((cfg.vibe.shake_intensity - 1.0).abs() < 1e-4);
+        assert!((cfg.vibe.shake_sensitivity - 1.0).abs() < 1e-4);
+        assert!((cfg.vibe.shake_decay - 1.0).abs() < 1e-4);
     }
 
     #[test]

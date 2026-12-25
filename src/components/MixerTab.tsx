@@ -1,13 +1,21 @@
 import React from "react";
 import { api } from "../api";
-import type { AppConfig, PlaybackSnapshot, StemsConfig } from "../types";
+import type {
+  AppConfig,
+  KeystrokeBridgeState,
+  KeystrokeConfig,
+  PlaybackSnapshot,
+  StemsConfig,
+} from "../types";
 import { HardwareSwitch } from "./HardwareControls";
 
 interface MixerTabProps {
   config: AppConfig;
   playback: PlaybackSnapshot;
+  keystrokeState: KeystrokeBridgeState | null;
   onConfigChange: (next: AppConfig) => void;
   onPlaybackChange: (next: PlaybackSnapshot) => void;
+  onKeystrokeConfigUpdate: (next: KeystrokeConfig) => void;
 }
 
 const STEM_META: { key: keyof StemsConfig; label: string }[] = [
@@ -17,19 +25,22 @@ const STEM_META: { key: keyof StemsConfig; label: string }[] = [
   { key: "drums", label: "Lofi Drums" },
   { key: "vinyl", label: "Vinyl Crackle" },
   { key: "rain", label: "Window Rain" },
-  { key: "typing", label: "Mechanical Keys" },
 ];
 
 export const MixerTab: React.FC<MixerTabProps> = ({
   config,
   playback,
+  keystrokeState,
   onConfigChange,
   onPlaybackChange,
+  onKeystrokeConfigUpdate,
 }) => {
-  const enabledCount = STEM_META.reduce(
+  const lofiEnabledCount = STEM_META.reduce(
     (acc, item) => acc + (config.stems[item.key].enabled ? 1 : 0),
     0
   );
+  const ksSoundsOn = keystrokeState ? keystrokeState.config.sounds_enabled : false;
+  const enabledCount = lofiEnabledCount + (ksSoundsOn ? 1 : 0);
 
   return (
     <div className="tab-panel-enter flex flex-col gap-3">
@@ -152,6 +163,12 @@ export const MixerTab: React.FC<MixerTabProps> = ({
                           }
                           onConfigChange({ ...config, stems: nextStems });
                           void api.setStemsEnabled(enabledMap).then(onConfigChange);
+                          if (keystrokeState) {
+                            onKeystrokeConfigUpdate({
+                              ...keystrokeState.config,
+                              sounds_enabled: unsolo,
+                            });
+                          }
                           return;
                         }
                         const nextEnabled = !stem.enabled;
@@ -187,6 +204,72 @@ export const MixerTab: React.FC<MixerTabProps> = ({
               </div>
             );
           })}
+
+          {keystrokeState && (() => {
+            const ksCfg = keystrokeState.config;
+            const ksPct = Math.round(ksCfg.master_volume * 100);
+            const ksSoloed = enabledCount === 1 && ksCfg.sounds_enabled;
+            return (
+              <div className="px-2.5 py-2" style={{ borderColor: "var(--border)" }}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-medium" style={{ color: "var(--text)" }}>
+                    <span>Keystroke</span>
+                    {ksSoloed && (
+                      <span
+                        className="rounded-[2px] px-1 py-0.5 font-mono-readout text-[9px] font-bold leading-none"
+                        style={{ backgroundColor: "var(--accent)", color: "var(--on-accent)" }}
+                      >
+                        SOLO
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono-readout w-9 text-right text-xs" style={{ color: "var(--muted)" }}>
+                      {ksPct}%
+                    </span>
+                    <HardwareSwitch
+                      checked={ksCfg.sounds_enabled}
+                      label="Toggle Keystroke"
+                      title="Click to toggle · Ctrl+Click to solo/unsolo"
+                      onClick={(e) => {
+                        if (e.ctrlKey || e.metaKey) {
+                          const unsolo = enabledCount === 1 && ksCfg.sounds_enabled;
+                          const nextStems = { ...config.stems };
+                          const enabledMap: Record<string, boolean> = {};
+                          for (const m of STEM_META) {
+                            nextStems[m.key] = { ...nextStems[m.key], enabled: unsolo };
+                            enabledMap[m.key] = unsolo;
+                          }
+                          onConfigChange({ ...config, stems: nextStems });
+                          void api.setStemsEnabled(enabledMap).then(onConfigChange);
+                          onKeystrokeConfigUpdate({ ...ksCfg, sounds_enabled: true });
+                          return;
+                        }
+                        onKeystrokeConfigUpdate({ ...ksCfg, sounds_enabled: !ksCfg.sounds_enabled });
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <input
+                  aria-label="Keystroke volume"
+                  type="range"
+                  min={0}
+                  max={125}
+                  value={ksPct}
+                  disabled={!ksCfg.sounds_enabled}
+                  onChange={(e) => {
+                    onKeystrokeConfigUpdate({
+                      ...ksCfg,
+                      master_volume: Number(e.target.value) / 100,
+                    });
+                  }}
+                  className="lofi-slider mt-1.5 w-full"
+                />
+              </div>
+            );
+          })()}
         </div>
       </section>
     </div>

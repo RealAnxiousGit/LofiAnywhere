@@ -77,8 +77,181 @@ export interface VibeModeConfig {
   particle_speed: number;
   particle_direction: number | null;
   mouse_control: boolean;
+  screen_shake: boolean;
+  shake_intensity: number;
+  shake_sensitivity: number;
+  shake_decay: number;
   reactive: boolean;
   use_desktop_audio: boolean;
+}
+
+export interface WallpaperStatusPayload {
+  source: "wallpaper_engine" | "static_wallpaper" | "none" | string;
+  hooked: boolean;
+  wpe_detected: boolean;
+  launching: boolean;
+  message: string;
+}
+
+export type KeystrokeBuiltInPreset =
+  | "pop"
+  | "bubble"
+  | "spring"
+  | "blur"
+  | "zoom"
+  | "slide"
+  | "flip"
+  | "magnify"
+  | "typewriter_stamp"
+  | "glitch_cyber"
+  | "shockwave_ripple"
+  | "gravity_drop"
+  | "neon_glow_pulse";
+
+export const KEYSTROKE_BUILTIN_PRESETS: { id: KeystrokeBuiltInPreset; label: string }[] = [
+  { id: "pop", label: "Pop" },
+  { id: "bubble", label: "Bubble" },
+  { id: "spring", label: "Spring" },
+  { id: "blur", label: "Blur" },
+  { id: "zoom", label: "Zoom" },
+  { id: "slide", label: "Slide" },
+  { id: "flip", label: "Flip (3D)" },
+  { id: "magnify", label: "Magnify (Loupe)" },
+  { id: "typewriter_stamp", label: "Typewriter Stamp" },
+  { id: "glitch_cyber", label: "Glitch / Cyber" },
+  { id: "shockwave_ripple", label: "Shockwave / Ripple" },
+  { id: "gravity_drop", label: "Gravity Drop" },
+  { id: "neon_glow_pulse", label: "Neon Glow Pulse" },
+];
+
+export type KeystrokeEasingMode =
+  | "linear"
+  | "bezier"
+  | "ease_in"
+  | "ease_out"
+  | "ease_in_out"
+  | "spring_elastic"
+  | "step";
+
+export const KEYSTROKE_EASINGS: { id: KeystrokeEasingMode; label: string }[] = [
+  { id: "linear", label: "Linear" },
+  { id: "bezier", label: "Bezier (Custom)" },
+  { id: "ease_in", label: "Ease In" },
+  { id: "ease_out", label: "Ease Out" },
+  { id: "ease_in_out", label: "Ease In-Out" },
+  { id: "spring_elastic", label: "Spring / Elastic" },
+  { id: "step", label: "Step" },
+];
+
+export interface KeystrokeKeyframe {
+  time_secs: number;
+  offset_x: number;
+  offset_y: number;
+  uniform_scale: boolean;
+  scale_x: number;
+  scale_y: number;
+  rotation_deg: number;
+  tilt_x_deg: number;
+  tilt_y_deg: number;
+  skew_deg: number;
+  opacity: number;
+  blur_px: number;
+  glow_px: number;
+  tint_rgb: [number, number, number];
+  gradient_rgb: [number, number, number];
+  gradient_mix: number;
+  easing: KeystrokeEasingMode;
+  bezier: [number, number, number, number];
+}
+
+export interface KeystrokePreset {
+  id: string;
+  name: string;
+  duration_secs: number;
+  keyframes: KeystrokeKeyframe[];
+}
+
+export interface KeystrokeHotkeyChord {
+  ctrl: boolean;
+  alt: boolean;
+  shift: boolean;
+  vk: number;
+}
+
+export interface KeystrokeConfig {
+  ui_theme: "light_paper" | "dark_ink";
+  animations_enabled: boolean;
+  sounds_enabled: boolean;
+  master_volume: number;
+  animation_scale: number;
+  animation_opacity: number;
+  animation_speed: number;
+  animation:
+    | { kind: "built_in"; id: KeystrokeBuiltInPreset }
+    | { kind: "custom"; id: string };
+  flip_axis: "horizontal" | "vertical";
+  sound_preset_id: string;
+  overlay_font_path: string | null;
+  auto_match_font: boolean;
+  in_box_masking: boolean;
+  screen_recorder_mode: boolean;
+  keystroke_delay_ms: number;
+  overlay_color_rgb: [number, number, number];
+  combo_enabled: boolean;
+  combo_sounds_enabled: boolean;
+  combo_screen_shake: boolean;
+  combo_placement: "near_caret" | "corner_hud";
+  paste_wave_enabled: boolean;
+  fallback_mode: "mouse_cursor" | "bottom_center_anchor" | "suppress";
+  password_mode: "neutral_dot" | "pause";
+  auto_pause_scope: "visuals_only" | "visuals_and_sounds" | "disabled";
+  excluded_processes: string[];
+  pin_popover: boolean;
+  popover_pos: [number, number] | null;
+  start_with_windows: boolean;
+  pitch_jitter_pct: number;
+  gain_jitter_db: number;
+  magnify: {
+    zoom: number;
+    width: number;
+    height: number;
+    idle_timeout_secs: number;
+  };
+  hotkeys: {
+    toggle_animations: KeystrokeHotkeyChord;
+    toggle_sounds: KeystrokeHotkeyChord;
+    toggle_popover: KeystrokeHotkeyChord;
+  };
+}
+
+export interface KeystrokeSoundPreset {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface KeystrokeUserFont {
+  name: string;
+  path: string;
+}
+
+export interface KeystrokeStatus {
+  auto_paused: boolean;
+  auto_pause_reason: string | null;
+  magnify_error: string | null;
+  audio_error: string | null;
+  last_caret_source: string;
+  overlay_error: string | null;
+  wda_excluded: boolean;
+}
+
+export interface KeystrokeBridgeState {
+  version: number;
+  config: KeystrokeConfig;
+  sound_presets: KeystrokeSoundPreset[];
+  custom_presets: KeystrokePreset[];
+  user_fonts: KeystrokeUserFont[];
+  status: KeystrokeStatus;
 }
 
 export interface AppConfig {

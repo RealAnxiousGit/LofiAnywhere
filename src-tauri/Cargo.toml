@@ -1,6 +1,6 @@
 [package]
 name = "lofi-anywhere"
-version = "1.3.0"
+version = "1.4.0"
 description = "Lightweight procedural lofi music companion for PC gamers"
 authors = ["RealAnxiousGit <slaughternicholas193@gmail.com>"]
 edition = "2021"
@@ -34,6 +34,8 @@ version = "0.58"
 features = [
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_Imaging",
   "Win32_System_Com",
   "Win32_System_LibraryLoader",
   "Win32_System_Registry",

@@ -1,4 +1,5 @@
 use super::dsp::{snapshot_oscilloscope_ring, OSCILLOSCOPE_LEN, OSC_RAW_LEN};
+use super::shake::{ShakeAnalyzer, ShakeSignal};
 use crate::window::monotonic_ms_now;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, SampleFormat, Stream, StreamConfig};
@@ -17,6 +18,7 @@ struct LoopbackState {
     agc_gain: f32,
     vibe_rms: f32,
     vibe_kick_energy: f32,
+    shake: ShakeAnalyzer,
 }
 
 pub struct LoopbackBuffer {
@@ -35,6 +37,7 @@ impl LoopbackBuffer {
                 agc_gain: 1.0,
                 vibe_rms: 0.0,
                 vibe_kick_energy: 0.0,
+                shake: ShakeAnalyzer::new(48000.0),
             }),
             last_packet_ms: AtomicU64::new(0),
         }
@@ -48,6 +51,7 @@ impl LoopbackBuffer {
         st.agc_gain = 1.0;
         st.vibe_rms = 0.0;
         st.vibe_kick_energy = 0.0;
+        st.shake.reset();
         self.last_packet_ms.store(0, Ordering::Release);
     }
 
@@ -71,6 +75,9 @@ impl LoopbackBuffer {
         let raw_rms = (sq_sum / n).sqrt();
 
         let mut st = self.inner.lock();
+        if (st.sr - sr).abs() > 1.0 {
+            st.shake.set_sample_rate(sr);
+        }
         st.sr = sr;
         let target_gain = if raw_rms > 0.008 {
             (0.24 / raw_rms).clamp(1.0, 2.6)
@@ -97,6 +104,7 @@ impl LoopbackBuffer {
             pos = (pos + 1) % OSC_RAW_LEN;
             lp += (s - lp) * lp_alpha;
             lf_sq_sum += lp * lp;
+            st.shake.process_sample(s);
         }
         st.pos = pos;
         st.lp_state = lp;
@@ -135,6 +143,14 @@ impl LoopbackBuffer {
         }
         let st = self.inner.lock();
         (st.vibe_rms, st.vibe_kick_energy)
+    }
+
+    pub fn shake_signal(&self, now_ms: u64) -> ShakeSignal {
+        let last = self.last_packet_ms.load(Ordering::Acquire);
+        if last == 0 || now_ms.saturating_sub(last) > SILENCE_TIMEOUT_MS {
+            return ShakeSignal::default();
+        }
+        self.inner.lock().shake.snapshot()
     }
 }
 
@@ -341,5 +357,31 @@ mod tests {
         let wave_silent = buf.oscilloscope_snapshot_ms(60.0, 0.0, 1_500);
         assert!(wave_silent.iter().all(|&v| v == 0.0));
         assert_eq!(buf.vibe_energy(1_500), (0.0, 0.0));
+        assert_eq!(buf.shake_signal(1_500), ShakeSignal::default());
+    }
+
+    #[test]
+    fn shake_loopback_desktop_audio_responds_to_sub_and_silences_on_timeout() {
+        let sr = 48000.0;
+        let sub_buf = LoopbackBuffer::new();
+        let mid_buf = LoopbackBuffer::new();
+        let sub_samples: Vec<f32> = (0..16000)
+            .map(|i| ((i as f32 / sr) * 40.0 * TAU).sin() * 0.45)
+            .collect();
+        let mid_samples: Vec<f32> = (0..16000)
+            .map(|i| ((i as f32 / sr) * 440.0 * TAU).sin() * 0.45)
+            .collect();
+        sub_buf.push_mono_samples(&sub_samples, sr, 2_000);
+        mid_buf.push_mono_samples(&mid_samples, sr, 2_000);
+
+        let sub_sig = sub_buf.shake_signal(2_020);
+        let mid_sig = mid_buf.shake_signal(2_020);
+        assert!(
+            sub_sig.weighted_energy > mid_sig.weighted_energy * 3.0,
+            "Expected loopback 40Hz ({}) far stronger than 440Hz ({})",
+            sub_sig.weighted_energy,
+            mid_sig.weighted_energy
+        );
+        assert_eq!(sub_buf.shake_signal(2_500), ShakeSignal::default());
     }
 }

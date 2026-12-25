@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { CassetteMark, CloseIcon, DownloadIcon, PinIcon, VibeWaveIcon } from "./components/Icons";
+import { KeystrokeTab } from "./components/KeystrokeTab";
 import { MixerTab } from "./components/MixerTab";
 import { PlayTab } from "./components/PlayTab";
 import { SettingsTab } from "./components/SettingsTab";
@@ -10,11 +11,14 @@ import type {
   AppConfig,
   AudioDeviceList,
   AudioEngineStatus,
+  KeystrokeBridgeState,
+  KeystrokeConfig,
   PlaybackSnapshot,
   UpdateInfo,
+  WallpaperStatusPayload,
 } from "./types";
 
-type MainTab = "play" | "mixer" | "tone" | "settings";
+type MainTab = "play" | "mixer" | "tone" | "keystroke" | "settings";
 
 function formatElapsed(secs: number): string {
   const m = Math.floor(secs / 60);
@@ -53,6 +57,119 @@ export const App: React.FC = () => {
   const [updateError, setUpdateError] = useState<string | null>(null);
   const autoOpenedUpdateRef = useRef(false);
 
+  const [wallpaperStatus, setWallpaperStatus] = useState<WallpaperStatusPayload | null>(null);
+  const [keystrokeAvailable, setKeystrokeAvailable] = useState(
+    Boolean(isBrowserPreview && urlParams?.get("previewKeystroke") === "1")
+  );
+  const [keystrokeState, setKeystrokeState] = useState<KeystrokeBridgeState | null>(null);
+  const [keystrokeErr, setKeystrokeErr] = useState<string | null>(null);
+  const ksPendingCfgRef = useRef<KeystrokeConfig | null>(null);
+  const ksInFlightRef = useRef(false);
+  const ksTimerRef = useRef<number | null>(null);
+  const ksLastWriteAtRef = useRef(0);
+
+  const hydrateKeystroke = useCallback(async () => {
+    try {
+      const avail = await api.getKeystrokeAvailable();
+      setKeystrokeAvailable(avail);
+      if (!avail) {
+        ksPendingCfgRef.current = null;
+        if (ksTimerRef.current !== null) {
+          window.clearTimeout(ksTimerRef.current);
+          ksTimerRef.current = null;
+        }
+        setKeystrokeState(null);
+        setKeystrokeErr(null);
+        return;
+      }
+      const st = await api.getKeystrokeState();
+      setKeystrokeState(st);
+      setKeystrokeErr(null);
+    } catch (err) {
+      setKeystrokeErr(err instanceof Error ? err.message : "Could not reach Keystroke.");
+    }
+  }, []);
+
+  const flushKeystrokeConfig = useCallback(() => {
+    if (ksInFlightRef.current) return;
+    const nextCfg = ksPendingCfgRef.current;
+    if (!nextCfg) return;
+    ksPendingCfgRef.current = null;
+    ksInFlightRef.current = true;
+    ksLastWriteAtRef.current = Date.now();
+
+    void api
+      .setKeystrokeConfig(nextCfg)
+      .then((saved) => {
+        if (!ksPendingCfgRef.current) {
+          setKeystrokeState(saved);
+          setKeystrokeErr(null);
+        }
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : "Failed to update Keystroke.";
+        const lower = msg.toLowerCase();
+        if (lower.includes("not running") || lower.includes("unreachable")) {
+          ksPendingCfgRef.current = null;
+          void hydrateKeystroke();
+        } else if (!ksPendingCfgRef.current) {
+          setKeystrokeErr(msg);
+        }
+      })
+      .finally(() => {
+        ksInFlightRef.current = false;
+        if (ksPendingCfgRef.current !== null && ksTimerRef.current === null) {
+          ksTimerRef.current = window.setTimeout(() => {
+            ksTimerRef.current = null;
+            flushKeystrokeConfig();
+          }, 55);
+        }
+      });
+  }, [hydrateKeystroke]);
+
+  const handleKeystrokeConfigUpdate = useCallback(
+    (nextCfg: KeystrokeConfig) => {
+      setKeystrokeState((prev) => (prev ? { ...prev, config: nextCfg } : prev));
+      ksPendingCfgRef.current = nextCfg;
+      ksLastWriteAtRef.current = Date.now();
+      if (!ksInFlightRef.current && ksTimerRef.current === null) {
+        flushKeystrokeConfig();
+      } else if (ksTimerRef.current === null) {
+        ksTimerRef.current = window.setTimeout(() => {
+          ksTimerRef.current = null;
+          flushKeystrokeConfig();
+        }, 55);
+      }
+    },
+    [flushKeystrokeConfig]
+  );
+  const [wpeBanner, setWpeBanner] = useState<{
+    kind: "missing" | "launching" | "hooked" | "error";
+    text: string;
+  } | null>(
+    isBrowserPreview && urlParams?.get("previewWpeBanner") === "1"
+      ? { kind: "missing", text: "Wallpaper Engine not detected! Open Wallpaper Engine?" }
+      : null
+  );
+  const wpeTimerRef = useRef<number | null>(null);
+
+  const showWpeBanner = useCallback(
+    (kind: "missing" | "launching" | "hooked" | "error", text: string, autoHideMs?: number) => {
+      if (wpeTimerRef.current !== null) {
+        window.clearTimeout(wpeTimerRef.current);
+        wpeTimerRef.current = null;
+      }
+      setWpeBanner({ kind, text });
+      if (autoHideMs && autoHideMs > 0) {
+        wpeTimerRef.current = window.setTimeout(() => {
+          setWpeBanner(null);
+          wpeTimerRef.current = null;
+        }, autoHideMs);
+      }
+    },
+    []
+  );
+
   const applyUpdateNotice = useCallback((info: UpdateInfo | null) => {
     if (!info) return;
     setUpdateInfo(info);
@@ -85,8 +202,65 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void hydrateAll();
+    void hydrateKeystroke();
     void api.getUpdateStatus().then(applyUpdateNotice);
-  }, [hydrateAll, applyUpdateNotice]);
+    void api.getWallpaperStatus().then(setWallpaperStatus);
+  }, [hydrateAll, hydrateKeystroke, applyUpdateNotice]);
+
+  useEffect(() => {
+    if (!keystrokeAvailable && tab === "keystroke") {
+      setTab("play");
+    }
+  }, [keystrokeAvailable, tab]);
+
+  useEffect(() => {
+    if (keystrokeAvailable && (tab === "keystroke" || tab === "mixer")) {
+      void hydrateKeystroke();
+    }
+  }, [keystrokeAvailable, tab, hydrateKeystroke]);
+
+  // Live two-way sync while Keystroke or Mixer tab is visible
+  useEffect(() => {
+    if (!keystrokeAvailable || motionState !== "open" || (tab !== "keystroke" && tab !== "mixer")) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      if (
+        ksInFlightRef.current ||
+        ksPendingCfgRef.current !== null ||
+        Date.now() - ksLastWriteAtRef.current < 500
+      ) {
+        return;
+      }
+      void api
+        .getKeystrokeState()
+        .then((st) => {
+          if (
+            ksInFlightRef.current ||
+            ksPendingCfgRef.current !== null ||
+            Date.now() - ksLastWriteAtRef.current < 500
+          ) {
+            return;
+          }
+          setKeystrokeState(st);
+          setKeystrokeErr(null);
+        })
+        .catch(() => {
+          // Monitor event or next hydrate handles disconnect cleanly.
+        });
+    }, 900);
+    return () => window.clearInterval(id);
+  }, [keystrokeAvailable, motionState, tab]);
+
+  useEffect(() => {
+    return () => {
+      if (ksTimerRef.current !== null) {
+        window.clearTimeout(ksTimerRef.current);
+        ksTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!config) return;
@@ -132,10 +306,13 @@ export const App: React.FC = () => {
     let unlistenSaved: (() => void) | undefined;
     let unlistenDevice: (() => void) | undefined;
     let unlistenUpdate: (() => void) | undefined;
+    let unlistenWpe: (() => void) | undefined;
+    let unlistenKs: (() => void) | undefined;
 
     void api.listenEvent<boolean>("overlay:open", () => {
       setMotionState("open");
       void hydrateAll();
+      void hydrateKeystroke();
     }).then((fn) => {
       unlistenOpen = fn;
     });
@@ -180,6 +357,30 @@ export const App: React.FC = () => {
       unlistenUpdate = fn;
     });
 
+    void api.listenEvent<WallpaperStatusPayload>("wallpaper-engine:status", (st) => {
+      setWallpaperStatus(st);
+      if (st.launching) {
+        showWpeBanner("launching", "Opening Wallpaper Engine via Steam...");
+      } else if (st.wpe_detected && st.hooked) {
+        showWpeBanner("hooked", "Hooked into Wallpaper Engine!", 3500);
+      } else {
+        showWpeBanner("error", st.message || "Wallpaper Engine did not open in time.", 4500);
+      }
+    }).then((fn) => {
+      unlistenWpe = fn;
+    });
+
+    void api.listenEvent<boolean>("keystroke:availability", (avail) => {
+      setKeystrokeAvailable(avail);
+      if (avail) {
+        void hydrateKeystroke();
+      } else {
+        setKeystrokeState(null);
+      }
+    }).then((fn) => {
+      unlistenKs = fn;
+    });
+
     return () => {
       unlistenOpen?.();
       unlistenClose?.();
@@ -188,8 +389,13 @@ export const App: React.FC = () => {
       unlistenSaved?.();
       unlistenDevice?.();
       unlistenUpdate?.();
+      unlistenWpe?.();
+      unlistenKs?.();
+      if (wpeTimerRef.current !== null) {
+        window.clearTimeout(wpeTimerRef.current);
+      }
     };
-  }, [hydrateAll, applyUpdateNotice]);
+  }, [hydrateAll, hydrateKeystroke, applyUpdateNotice, showWpeBanner]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -278,6 +484,27 @@ export const App: React.FC = () => {
     } finally {
       setVibeBusy(false);
     }
+  };
+
+  const handleScanWallpaperEngine = async () => {
+    try {
+      const st = await api.scanWallpaperEngine();
+      setWallpaperStatus(st);
+      if (st.wpe_detected) {
+        showWpeBanner("hooked", "Hooked into Wallpaper Engine!", 3200);
+      } else {
+        showWpeBanner("missing", "Wallpaper Engine not detected! Open Wallpaper Engine?", 6500);
+      }
+    } catch (err) {
+      showWpeBanner("error", err instanceof Error ? err.message : "Scan failed.", 3500);
+    }
+  };
+
+  const handleOpenWallpaperEngine = () => {
+    showWpeBanner("launching", "Opening Wallpaper Engine via Steam...");
+    void api.launchWallpaperEngine().catch(() => {
+      showWpeBanner("error", "Could not launch Wallpaper Engine via Steam.", 4000);
+    });
   };
 
   const handleInstallUpdate = async () => {
@@ -451,16 +678,24 @@ export const App: React.FC = () => {
       <nav
         aria-label="Primary controls"
         role="tablist"
-        className="grid shrink-0 grid-cols-4 border-b"
+        className={`grid shrink-0 border-b ${keystrokeAvailable ? "grid-cols-5" : "grid-cols-4"}`}
         style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
       >
         {(
-          [
-            ["play", "Play"],
-            ["mixer", "Mixer"],
-            ["tone", "Tone"],
-            ["settings", "Settings"],
-          ] as [MainTab, string][]
+          (keystrokeAvailable
+            ? [
+                ["play", "Play"],
+                ["mixer", "Mixer"],
+                ["tone", "Tone"],
+                ["keystroke", "Keystroke"],
+                ["settings", "Settings"],
+              ]
+            : [
+                ["play", "Play"],
+                ["mixer", "Mixer"],
+                ["tone", "Tone"],
+                ["settings", "Settings"],
+              ]) as [MainTab, string][]
         ).map(([id, label]) => {
           const active = tab === id;
           return (
@@ -470,7 +705,7 @@ export const App: React.FC = () => {
               role="tab"
               aria-selected={active}
               onClick={() => setTab(id)}
-              className="border-b-2 py-2 text-xs font-semibold transition-colors"
+              className={`border-b-2 py-2 font-semibold transition-colors ${keystrokeAvailable ? "text-[11px]" : "text-xs"}`}
               style={{
                 borderBottomColor: active ? "var(--accent)" : "transparent",
                 backgroundColor: active ? "var(--bg)" : "transparent",
@@ -483,12 +718,55 @@ export const App: React.FC = () => {
         })}
       </nav>
 
-      {/* Clickable Saved Session Confirmation or Export Error */}
+      {/* Clickable Saved Session Confirmation, Wallpaper Engine Banner, or Export Error */}
+      {wpeBanner && (
+        <div
+          role="status"
+          className="tab-panel-enter relative z-10 mx-3 mt-2 flex shrink-0 items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px]"
+          style={{
+            backgroundColor: "var(--surface)",
+            borderColor:
+              wpeBanner.kind === "error"
+                ? "var(--danger)"
+                : wpeBanner.kind === "hooked"
+                ? "var(--accent)"
+                : "var(--border)",
+            color: wpeBanner.kind === "error" ? "var(--danger)" : "var(--text)",
+          }}
+        >
+          <span className="min-w-0 flex-1 font-medium">{wpeBanner.text}</span>
+          <div className="flex shrink-0 items-center gap-1">
+            {wpeBanner.kind === "missing" && (
+              <button
+                type="button"
+                onClick={handleOpenWallpaperEngine}
+                className="hw-pad px-2 py-0.5 text-[10px] font-semibold"
+                style={{
+                  backgroundColor: "var(--accent)",
+                  borderColor: "var(--accent)",
+                  color: "var(--on-accent)",
+                }}
+              >
+                Open
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="Dismiss notice"
+              onClick={() => setWpeBanner(null)}
+              className="px-1 text-[11px] leading-none hover:opacity-80"
+              style={{ color: "var(--muted)" }}
+            >
+              x
+            </button>
+          </div>
+        </div>
+      )}
       {savedBannerPath && (
         <button
           type="button"
           onClick={() => void api.revealInExplorer(savedBannerPath)}
-          className="mx-3 mt-2 rounded-md border px-2.5 py-1.5 text-left text-[11px] font-medium transition-opacity hover:opacity-90"
+          className="relative z-10 mx-3 mt-2 shrink-0 rounded-md border px-2.5 py-1.5 text-left text-[11px] font-medium transition-opacity hover:opacity-90"
           style={{
             backgroundColor: "var(--surface)",
             borderColor: "var(--accent)",
@@ -503,7 +781,7 @@ export const App: React.FC = () => {
       )}
       {exportError && (
         <div
-          className="mx-3 mt-2 rounded-md border px-2.5 py-1.5 text-[11px]"
+          className="relative z-10 mx-3 mt-2 shrink-0 rounded-md border px-2.5 py-1.5 text-[11px]"
           style={{
             backgroundColor: "var(--surface)",
             borderColor: "var(--danger)",
@@ -515,7 +793,7 @@ export const App: React.FC = () => {
       )}
 
       {/* Scrollable Main Content */}
-      <main className="deck-scroll flex-1 overflow-y-auto p-3">
+      <main className="deck-scroll min-h-0 flex-1 overflow-y-auto p-3">
         {loadError ? (
           <div
             className="rounded-lg border p-3 text-xs"
@@ -558,17 +836,31 @@ export const App: React.FC = () => {
               <MixerTab
                 config={config}
                 playback={playback}
+                keystrokeState={keystrokeAvailable ? keystrokeState : null}
                 onConfigChange={setConfig}
                 onPlaybackChange={setPlayback}
+                onKeystrokeConfigUpdate={handleKeystrokeConfigUpdate}
               />
             )}
             {tab === "tone" && <ToneTab config={config} onConfigChange={setConfig} />}
+            {tab === "keystroke" && keystrokeAvailable && (
+              <KeystrokeTab
+                ksState={keystrokeState}
+                error={keystrokeErr}
+                onStateChange={setKeystrokeState}
+                onConfigUpdate={handleKeystrokeConfigUpdate}
+                onRecordingKeyChange={setIsRecordingKey}
+                onRefresh={() => void hydrateKeystroke()}
+              />
+            )}
             {tab === "settings" && (
               <SettingsTab
                 config={config}
                 devices={devices}
                 audioStatus={audioStatus}
                 vibeActive={vibeActive}
+                wallpaperStatus={wallpaperStatus}
+                onScanWallpaperEngine={() => void handleScanWallpaperEngine()}
                 onConfigChange={setConfig}
                 onVibeChange={setVibeActive}
                 onAudioUpdated={(cfg, status, devList) => {

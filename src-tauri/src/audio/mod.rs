@@ -9,6 +9,7 @@ pub mod output;
 pub mod radio;
 pub mod recorder;
 pub mod sequencer;
+pub mod shake;
 pub mod theory;
 pub mod voices;
 
@@ -241,6 +242,20 @@ impl AudioHost {
     pub fn desktop_vibe_energy(&self) -> (f32, f32) {
         self.loopback_buf
             .vibe_energy(crate::window::monotonic_ms_now())
+    }
+
+    pub fn current_shake_signal(&self, use_desktop_audio: bool) -> shake::ShakeSignal {
+        if use_desktop_audio {
+            self.loopback_buf
+                .shake_signal(crate::window::monotonic_ms_now())
+        } else {
+            let eng = self.engine.lock();
+            if eng.is_audible() {
+                eng.shake_signal()
+            } else {
+                shake::ShakeSignal::default()
+            }
+        }
     }
 
     pub fn sync_desktop_loopback(&self, vibe_active: bool) {

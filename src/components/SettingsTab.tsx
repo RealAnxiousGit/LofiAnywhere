@@ -7,10 +7,11 @@ import type {
   AudioEngineStatus,
   AudioOutputConfig,
   KeybindsConfig,
+  WallpaperStatusPayload,
 } from "../types";
 import { VIBE_THEMES } from "../types";
 import { HardwareSwitch } from "./HardwareControls";
-import { CheckIcon, RefreshIcon } from "./Icons";
+import { CheckIcon, RefreshIcon, WallpaperEngineIcon } from "./Icons";
 import { ScopeColorPicker } from "./ScopeColorPicker";
 
 interface SettingsTabProps {
@@ -18,6 +19,8 @@ interface SettingsTabProps {
   devices: AudioDeviceList;
   audioStatus: AudioEngineStatus;
   vibeActive: boolean;
+  wallpaperStatus: WallpaperStatusPayload | null;
+  onScanWallpaperEngine: () => void;
   onConfigChange: (next: AppConfig) => void;
   onVibeChange: (active: boolean) => void;
   onAudioUpdated: (cfg: AppConfig, status: AudioEngineStatus, devices: AudioDeviceList) => void;
@@ -71,6 +74,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   devices,
   audioStatus,
   vibeActive,
+  wallpaperStatus,
+  onScanWallpaperEngine,
   onConfigChange,
   onVibeChange,
   onAudioUpdated,
@@ -835,6 +840,69 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             />
           </div>
 
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-medium" style={{ color: "var(--text)" }}>
+                  Screen Shake
+                </div>
+                <div className="truncate text-[11px]" style={{ color: "var(--muted)" }}>
+                  {config.vibe.screen_shake && wallpaperStatus?.hooked
+                    ? wallpaperStatus.message
+                    : "Low-end wallpaper recoil."}
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  title="Scan for Wallpaper Engine"
+                  aria-label="Scan for Wallpaper Engine"
+                  onClick={onScanWallpaperEngine}
+                  className="hw-pad flex h-6 w-6 items-center justify-center"
+                  style={{
+                    backgroundColor: wallpaperStatus?.wpe_detected ? "var(--raised)" : "var(--lcd)",
+                    borderColor: wallpaperStatus?.wpe_detected ? "var(--accent)" : "var(--border)",
+                    color: wallpaperStatus?.wpe_detected ? "var(--accent)" : "var(--muted)",
+                  }}
+                >
+                  <WallpaperEngineIcon className="h-3.5 w-3.5" />
+                </button>
+                <HardwareSwitch
+                  checked={config.vibe.screen_shake}
+                  label="Screen Shake"
+                  onClick={() =>
+                    updateVibe({ ...config.vibe, screen_shake: !config.vibe.screen_shake })
+                  }
+                />
+              </div>
+            </div>
+
+            {config.vibe.screen_shake && (
+              <div>
+                <div className="mb-1 flex justify-between text-xs">
+                  <label htmlFor="vibe-shake-intensity-slider" style={{ color: "var(--muted)" }}>
+                    Shake Intensity
+                  </label>
+                  <span className="font-mono-readout" style={{ color: "var(--text)" }}>
+                    {Math.round(config.vibe.shake_intensity * 100)}%
+                  </span>
+                </div>
+                <input
+                  id="vibe-shake-intensity-slider"
+                  type="range"
+                  min={0}
+                  max={200}
+                  step={5}
+                  value={Math.round(config.vibe.shake_intensity * 100)}
+                  onChange={(e) =>
+                    updateVibe({ ...config.vibe, shake_intensity: Number(e.target.value) / 100 })
+                  }
+                  className="lofi-slider w-full"
+                />
+              </div>
+            )}
+          </div>
+
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between">
               <button
@@ -870,6 +938,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       scope_crop: 0,
                       scope_x_offset: 0,
                       scope_y_offset: 0,
+                      shake_sensitivity: 1.0,
+                      shake_decay: 1.0,
                     })
                   }
                   className="text-[11px] font-medium underline-offset-2 hover:underline"
@@ -1085,6 +1155,59 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       value={Math.round(config.vibe.scope_y_offset * 100)}
                       onChange={(e) =>
                         updateVibe({ ...config.vibe, scope_y_offset: Number(e.target.value) / 100 })
+                      }
+                      className="lofi-slider w-full"
+                    />
+                  </div>
+                </div>
+
+                <div className="hw-divider" />
+                <div className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
+                  Shake
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="mb-1 flex justify-between text-xs">
+                      <label htmlFor="vibe-shake-sens-slider" style={{ color: "var(--muted)" }}>
+                        Bass Sens.
+                      </label>
+                      <span className="font-mono-readout text-[11px]" style={{ color: "var(--text)" }}>
+                        {Math.round(config.vibe.shake_sensitivity * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      id="vibe-shake-sens-slider"
+                      type="range"
+                      min={50}
+                      max={200}
+                      step={5}
+                      value={Math.round(config.vibe.shake_sensitivity * 100)}
+                      onChange={(e) =>
+                        updateVibe({ ...config.vibe, shake_sensitivity: Number(e.target.value) / 100 })
+                      }
+                      className="lofi-slider w-full"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="mb-1 flex justify-between text-xs">
+                      <label htmlFor="vibe-shake-decay-slider" style={{ color: "var(--muted)" }}>
+                        Decay
+                      </label>
+                      <span className="font-mono-readout text-[11px]" style={{ color: "var(--text)" }}>
+                        {Math.round(config.vibe.shake_decay * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      id="vibe-shake-decay-slider"
+                      type="range"
+                      min={50}
+                      max={200}
+                      step={5}
+                      value={Math.round(config.vibe.shake_decay * 100)}
+                      onChange={(e) =>
+                        updateVibe({ ...config.vibe, shake_decay: Number(e.target.value) / 100 })
                       }
                       className="lofi-slider w-full"
                     />

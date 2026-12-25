@@ -91,12 +91,13 @@ pub fn quit_application(app: &AppHandle) {
     }
     let cfg = app.state::<AudioHost>().config.lock().clone();
     let _ = save_config(&cfg);
+    app.state::<crate::wallpaper_shake::WallpaperShakeState>().shutdown();
     crate::vibe::destroy_vibe_window(app);
     app.state::<AudioHost>().shutdown();
     crate::keyboard_hook::stop_keyboard_listener();
     let app_exit = app.clone();
     thread::spawn(move || {
-        thread::sleep(Duration::from_millis(120));
+        thread::sleep(Duration::from_millis(160));
         app_exit.exit(0);
     });
 }

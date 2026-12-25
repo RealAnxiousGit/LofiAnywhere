@@ -8,6 +8,9 @@ import type {
   AudioOutputConfig,
   InitialStatePayload,
   KeybindsConfig,
+  KeystrokeBridgeState,
+  KeystrokeConfig,
+  KeystrokePreset,
   PlaybackSnapshot,
   PreparedExportPayload,
   RecordingStatusPayload,
@@ -15,6 +18,7 @@ import type {
   UpdateInfo,
   VibeModeConfig,
   VibeThemeId,
+  WallpaperStatusPayload,
 } from "./types";
 
 const isTauri = (): boolean =>
@@ -112,6 +116,10 @@ let previewState: InitialStatePayload = {
       particle_speed: 1.0,
       particle_direction: null,
       mouse_control: false,
+      screen_shake: false,
+      shake_intensity: 1.0,
+      shake_sensitivity: 1.0,
+      shake_decay: 1.0,
       reactive: false,
       use_desktop_audio: false,
     },
@@ -177,6 +185,132 @@ let previewState: InitialStatePayload = {
   count_in_waiting: false,
   count_in_beat: null,
   recording_secs: 0,
+};
+
+let previewKeystrokeState: KeystrokeBridgeState = {
+  version: 1,
+  config: {
+    ui_theme: "dark_ink",
+    animations_enabled: true,
+    sounds_enabled: true,
+    master_volume: 0.72,
+    animation_scale: 1.4,
+    animation_opacity: 0.96,
+    animation_speed: 1.0,
+    animation: { kind: "built_in", id: "glitch_cyber" },
+    flip_axis: "vertical",
+    sound_preset_id: "texting",
+    overlay_font_path: null,
+    auto_match_font: true,
+    in_box_masking: true,
+    screen_recorder_mode: true,
+    keystroke_delay_ms: 0,
+    overlay_color_rgb: [242, 239, 233],
+    combo_enabled: true,
+    combo_sounds_enabled: true,
+    combo_screen_shake: true,
+    combo_placement: "near_caret",
+    paste_wave_enabled: true,
+    fallback_mode: "mouse_cursor",
+    password_mode: "neutral_dot",
+    auto_pause_scope: "visuals_only",
+    excluded_processes: [],
+    pin_popover: true,
+    popover_pos: null,
+    start_with_windows: false,
+    pitch_jitter_pct: 3.0,
+    gain_jitter_db: 1.5,
+    magnify: { zoom: 2.0, width: 320, height: 120, idle_timeout_secs: 1.2 },
+    hotkeys: {
+      toggle_animations: { ctrl: true, alt: true, shift: false, vk: 84 },
+      toggle_sounds: { ctrl: true, alt: true, shift: false, vk: 83 },
+      toggle_popover: { ctrl: true, alt: true, shift: false, vk: 75 },
+    },
+  },
+  sound_presets: [
+    { id: "creamy", name: "Creamy", description: "Thocky mechanical switches" },
+    { id: "clanky", name: "Clanky", description: "Crisp tactile switches" },
+    { id: "texting", name: "Texting", description: "Soft mobile taps" },
+  ],
+  custom_presets: [
+    {
+      id: "Custom Pop",
+      name: "Custom Pop",
+      duration_secs: 0.45,
+      keyframes: [
+        {
+          time_secs: 0.0,
+          offset_x: 0,
+          offset_y: 12,
+          uniform_scale: true,
+          scale_x: 0.45,
+          scale_y: 0.45,
+          rotation_deg: 0,
+          tilt_x_deg: 0,
+          tilt_y_deg: 0,
+          skew_deg: 0,
+          opacity: 0,
+          blur_px: 0,
+          glow_px: 6,
+          tint_rgb: [242, 239, 233],
+          gradient_rgb: [229, 162, 74],
+          gradient_mix: 0,
+          easing: "spring_elastic",
+          bezier: [0.34, 1.56, 0.64, 1.0],
+        },
+        {
+          time_secs: 0.16,
+          offset_x: 0,
+          offset_y: 0,
+          uniform_scale: true,
+          scale_x: 1.15,
+          scale_y: 1.15,
+          rotation_deg: 0,
+          tilt_x_deg: 0,
+          tilt_y_deg: 0,
+          skew_deg: 0,
+          opacity: 1,
+          blur_px: 0,
+          glow_px: 3,
+          tint_rgb: [242, 239, 233],
+          gradient_rgb: [229, 162, 74],
+          gradient_mix: 0.3,
+          easing: "ease_out",
+          bezier: [0.0, 0.0, 0.58, 1.0],
+        },
+        {
+          time_secs: 0.45,
+          offset_x: 0,
+          offset_y: -6,
+          uniform_scale: true,
+          scale_x: 0.96,
+          scale_y: 0.96,
+          rotation_deg: 0,
+          tilt_x_deg: 0,
+          tilt_y_deg: 0,
+          skew_deg: 0,
+          opacity: 0,
+          blur_px: 2,
+          glow_px: 0,
+          tint_rgb: [242, 239, 233],
+          gradient_rgb: [229, 162, 74],
+          gradient_mix: 0,
+          easing: "bezier",
+          bezier: [0.22, 1.0, 0.36, 1.0],
+        },
+      ],
+    },
+  ],
+  user_fonts: [],
+  status: {
+    auto_paused: false,
+    auto_pause_reason: null,
+    magnify_error: null,
+    audio_error: null,
+    last_caret_source: "text_box",
+    overlay_error: null,
+    wda_excluded: false,
+  },
 };
 
 export const api = {
@@ -599,6 +733,135 @@ export const api = {
   async installUpdate(): Promise<void> {
     if (!isTauri()) return;
     return invoke("install_update");
+  },
+
+  async getWallpaperStatus(): Promise<WallpaperStatusPayload> {
+    if (!isTauri()) {
+      const mockMissing =
+        typeof window !== "undefined" &&
+        new URLSearchParams(window.location.search).get("previewWpeBanner") === "1";
+      return {
+        source: mockMissing ? "static_wallpaper" : "wallpaper_engine",
+        hooked: !mockMissing,
+        wpe_detected: !mockMissing,
+        launching: false,
+        message: mockMissing ? "Using Windows Wallpaper" : "Hooked: Wallpaper Engine",
+      };
+    }
+    return invoke<WallpaperStatusPayload>("get_wallpaper_status");
+  },
+
+  async scanWallpaperEngine(): Promise<WallpaperStatusPayload> {
+    if (!isTauri()) {
+      return {
+        source: "static_wallpaper",
+        hooked: false,
+        wpe_detected: false,
+        launching: false,
+        message: "Wallpaper Engine not detected.",
+      };
+    }
+    return invoke<WallpaperStatusPayload>("scan_wallpaper_engine");
+  },
+
+  async launchWallpaperEngine(): Promise<void> {
+    if (!isTauri()) return;
+    return invoke("launch_wallpaper_engine");
+  },
+
+  async getKeystrokeAvailable(): Promise<boolean> {
+    if (!isTauri()) {
+      return (
+        typeof window !== "undefined" &&
+        new URLSearchParams(window.location.search).get("previewKeystroke") === "1"
+      );
+    }
+    return invoke<boolean>("get_keystroke_available");
+  },
+
+  async getKeystrokeState(): Promise<KeystrokeBridgeState> {
+    if (!isTauri()) return structuredClone(previewKeystrokeState);
+    return invoke<KeystrokeBridgeState>("get_keystroke_state");
+  },
+
+  async setKeystrokeConfig(config: KeystrokeConfig): Promise<KeystrokeBridgeState> {
+    if (!isTauri()) {
+      previewKeystrokeState = { ...previewKeystrokeState, config: structuredClone(config) };
+      return structuredClone(previewKeystrokeState);
+    }
+    return invoke<KeystrokeBridgeState>("set_keystroke_config", { config });
+  },
+
+  async saveKeystrokePreset(
+    preset: KeystrokePreset,
+    select: boolean
+  ): Promise<KeystrokeBridgeState> {
+    if (!isTauri()) {
+      const next = previewKeystrokeState.custom_presets.filter((p) => p.id !== preset.id);
+      next.push(structuredClone(preset));
+      previewKeystrokeState = {
+        ...previewKeystrokeState,
+        custom_presets: next,
+        config: select
+          ? { ...previewKeystrokeState.config, animation: { kind: "custom", id: preset.id } }
+          : previewKeystrokeState.config,
+      };
+      return structuredClone(previewKeystrokeState);
+    }
+    return invoke<KeystrokeBridgeState>("save_keystroke_preset", { preset, select });
+  },
+
+  async deleteKeystrokePreset(id: string): Promise<KeystrokeBridgeState> {
+    if (!isTauri()) {
+      previewKeystrokeState = {
+        ...previewKeystrokeState,
+        custom_presets: previewKeystrokeState.custom_presets.filter((p) => p.id !== id),
+      };
+      return structuredClone(previewKeystrokeState);
+    }
+    return invoke<KeystrokeBridgeState>("delete_keystroke_preset", { id });
+  },
+
+  async keystrokeAction(
+    action: "test_sound" | "open_editor" | "open_folder" | "snap_to_tray" | "set_startup" | "quit",
+    enabled?: boolean
+  ): Promise<KeystrokeBridgeState | null> {
+    if (!isTauri()) return structuredClone(previewKeystrokeState);
+    return invoke<KeystrokeBridgeState | null>("keystroke_action", { action, enabled });
+  },
+
+  async pickKeystrokeFont(): Promise<string | null> {
+    if (!isTauri()) return null;
+    const picked = await open({
+      multiple: false,
+      filters: [{ name: "TrueType / OpenType Fonts", extensions: ["ttf", "otf"] }],
+    });
+    return typeof picked === "string" ? picked : null;
+  },
+
+  async importKeystrokePresetJson(): Promise<KeystrokePreset | null> {
+    if (!isTauri()) return null;
+    const picked = await open({
+      multiple: false,
+      filters: [{ name: "Keystroke Animation", extensions: ["json"] }],
+    });
+    if (typeof picked !== "string") return null;
+    const raw = await invoke<string>("read_keystroke_preset_file", { path: picked });
+    return JSON.parse(raw) as KeystrokePreset;
+  },
+
+  async exportKeystrokePresetJson(preset: KeystrokePreset): Promise<boolean> {
+    if (!isTauri()) return false;
+    const target = await save({
+      defaultPath: `${preset.name || "Custom Preset"}.json`,
+      filters: [{ name: "Keystroke Animation", extensions: ["json"] }],
+    });
+    if (!target) return false;
+    await invoke("write_keystroke_preset_file", {
+      path: target,
+      content: JSON.stringify(preset, null, 2),
+    });
+    return true;
   },
 
   async listenEvent<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {

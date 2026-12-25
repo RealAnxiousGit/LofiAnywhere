@@ -270,6 +270,10 @@ impl AudioEngine {
         self.dsp.vibe_energy()
     }
 
+    pub fn shake_signal(&self) -> super::shake::ShakeSignal {
+        self.dsp.shake_signal()
+    }
+
     #[inline]
     pub fn render_stereo_frame(&mut self) -> (f32, f32) {
         // Drain pending keyboard typing events cleanly on the audio thread
@@ -380,5 +384,57 @@ mod tests {
 
         assert!(non_zero > 50000, "Rendered audio was unexpectedly silent ({non_zero} active samples)");
         assert!(peak <= 0.99, "Basic limiter allowed clipping peak {peak}");
+    }
+
+    #[test]
+    fn shake_with_real_lofi_audio_engine_distinguishes_beats_from_ambience() {
+        let measure_peak_shake = |mutate: fn(&mut AppConfig)| -> f32 {
+            let mut cfg = AppConfig::default();
+            cfg.master_volume = 0.85;
+            cfg.stems.typing.enabled = false;
+            mutate(&mut cfg);
+            let (_tx, rx) = unbounded();
+            let mut eng = AudioEngine::new(48000.0, cfg, rx);
+            let mut max_weighted = 0.0_f32;
+            for i in 0..(48000 * 6) {
+                let _ = eng.render_stereo_frame();
+                if i % 256 == 0 {
+                    let sig = eng.shake_signal();
+                    max_weighted = max_weighted.max(sig.weighted_energy);
+                }
+            }
+            max_weighted
+        };
+
+        let full_beat = measure_peak_shake(|_| {});
+        let ambience_only = measure_peak_shake(|c| {
+            c.stems.piano.enabled = false;
+            c.stems.bass.enabled = false;
+            c.stems.guitar.enabled = false;
+            c.stems.drums.enabled = false;
+            c.stems.vinyl.enabled = true;
+            c.stems.rain.enabled = true;
+        });
+        let keys_only = measure_peak_shake(|c| {
+            c.stems.piano.enabled = true;
+            c.stems.bass.enabled = false;
+            c.stems.guitar.enabled = false;
+            c.stems.drums.enabled = false;
+            c.stems.vinyl.enabled = false;
+            c.stems.rain.enabled = false;
+        });
+
+        assert!(
+            full_beat > ambience_only * 2.5,
+            "Full beat ({full_beat}) must shake far harder than vinyl+rain ({ambience_only})"
+        );
+        assert!(
+            full_beat > keys_only,
+            "Full beat ({full_beat}) must exceed keys-only ({keys_only})"
+        );
+        assert!(
+            ambience_only < 0.25,
+            "Vinyl+rain ambience must stay calm, got {ambience_only}"
+        );
     }
 }

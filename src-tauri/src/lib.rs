@@ -3,20 +3,20 @@ pub mod commands;
 pub mod config;
 pub mod hotkeys;
 pub mod keyboard_hook;
+pub mod keystroke_bridge;
 pub mod media_monitor;
 pub mod notify;
 pub mod tray;
 pub mod updater;
 pub mod vibe;
+pub mod wallpaper_shake;
 pub mod window;
 
 use audio::AudioHost;
 use commands::PendingExportState;
 use hotkeys::sync_hotkeys;
-use keyboard_hook::start_keyboard_listener;
 use parking_lot::Mutex;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
 use tauri::{Emitter, Manager, RunEvent};
 use tray::setup_tray;
 use window::{apply_glass_window, attach_window_events, AppControlState};
@@ -24,10 +24,8 @@ use window::{apply_glass_window, attach_window_events, AppControlState};
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let audio_host = AudioHost::start();
-    start_keyboard_listener(
-        audio_host.key_tx.clone(),
-        Arc::clone(&audio_host.typing_enabled),
-    );
+    // Built-in typing clicks are replaced by the live Keystroke bridge stem when Keystroke runs.
+    audio_host.typing_enabled.store(false, Ordering::Release);
     let (initial_keybinds, initial_glass) = {
         let cfg = audio_host.config.lock();
         (cfg.keybinds.clone(), cfg.glass_window)
@@ -42,6 +40,8 @@ pub fn run() {
         .manage(ctrl_state)
         .manage(pending_export)
         .manage(updater::UpdateState::default())
+        .manage(wallpaper_shake::WallpaperShakeState::default())
+        .manage(keystroke_bridge::KeystrokeBridgeState::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_initial_state,
             commands::get_playback_snapshot,
@@ -72,6 +72,17 @@ pub fn run() {
             commands::toggle_vibe,
             commands::exit_screensaver,
             commands::update_vibe_settings,
+            commands::get_wallpaper_status,
+            commands::scan_wallpaper_engine,
+            commands::launch_wallpaper_engine,
+            commands::get_keystroke_available,
+            commands::get_keystroke_state,
+            commands::set_keystroke_config,
+            commands::save_keystroke_preset,
+            commands::delete_keystroke_preset,
+            commands::keystroke_action,
+            commands::read_keystroke_preset_file,
+            commands::write_keystroke_preset_file,
             commands::update_sessions_config,
             commands::start_session_recording,
             commands::cancel_recording_count_in,
@@ -99,6 +110,8 @@ pub fn run() {
                 let _ = handle_dev.emit("audio:device-changed", ());
             });
             media_monitor::start_media_monitor(handle.clone());
+            handle.state::<wallpaper_shake::WallpaperShakeState>().start(handle.clone());
+            keystroke_bridge::start_keystroke_monitor(handle.clone());
             let handle_upd = handle.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(1500));

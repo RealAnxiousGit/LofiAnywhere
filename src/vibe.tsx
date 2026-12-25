@@ -31,6 +31,9 @@ interface VibeFramePayload {
   mouse_control: boolean;
   cursor_x: number | null;
   cursor_y: number | null;
+  screen_shake: boolean;
+  shake_x: number;
+  shake_y: number;
   reactive: boolean;
   audio_energy: number;
   kick_energy: number;
@@ -421,6 +424,9 @@ const VibeCanvas: React.FC = () => {
       mouse_control: params.get("mouse") === "1",
       cursor_x: null,
       cursor_y: null,
+      screen_shake: params.get("shake") === "1",
+      shake_x: 0,
+      shake_y: 0,
       reactive: params.get("reactive") === "1",
       audio_energy: 0.0,
       kick_energy: 0.0,
@@ -810,6 +816,14 @@ const VibeCanvas: React.FC = () => {
           );
           state.audio_energy = 0.4 + 0.3 * Math.sin(t * 1.4);
           state.kick_energy = Math.max(0, Math.sin(t * 2.8)) ** 4;
+          if (state.screen_shake) {
+            const thump = Math.max(0, Math.sin(t * 2.8)) ** 6;
+            state.shake_x = Math.sin(t * 19.0) * thump * 10.0;
+            state.shake_y = Math.cos(t * 23.0) * thump * 12.0;
+          } else {
+            state.shake_x = 0;
+            state.shake_y = 0;
+          }
           state.cursor_x = localMouseX;
           state.cursor_y = localMouseY;
         }
@@ -834,6 +848,10 @@ const VibeCanvas: React.FC = () => {
 
       const aspect = w / Math.max(1, h);
       const nowSec = now * 0.001;
+      const shakePxX = state.screen_shake ? (state.shake_x || 0) * 0.65 : 0;
+      const shakePxY = state.screen_shake ? (state.shake_y || 0) * 0.65 : 0;
+      const shakeNdcX = (shakePxX / Math.max(1, w)) * 2.0;
+      const shakeNdcY = -(shakePxY / Math.max(1, h)) * 2.0;
 
       const waveAlpha = 1.0 - Math.exp(-dt * 22.0);
       for (let i = 0; i < RAW_POINTS; i++) {
@@ -849,8 +867,8 @@ const VibeCanvas: React.FC = () => {
         state.scope_punch,
         state.scope_size,
         state.scope_crop,
-        state.scope_x_offset,
-        state.scope_y_offset
+        state.scope_x_offset + shakeNdcX * 0.5,
+        state.scope_y_offset + shakeNdcY * 0.5
       );
 
       const speedMult = Math.max(0.3, Math.min(10.0, state.particle_speed || 1.0));
@@ -977,8 +995,8 @@ const VibeCanvas: React.FC = () => {
         const fillParticles = (alphaScale: number) => {
           let out = 0;
           for (const p of particles) {
-            ptVerts[out++] = p.x * 2 - 1;
-            ptVerts[out++] = 1 - p.y * 2;
+            ptVerts[out++] = p.x * 2 - 1 + shakeNdcX * 0.85;
+            ptVerts[out++] = 1 - p.y * 2 + shakeNdcY * 0.85;
             const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(p.phase));
             const alpha = Math.min(1.0, op * pulse * reactGlow * alphaScale);
             if (p.group === 1) {
@@ -1128,8 +1146,8 @@ const VibeCanvas: React.FC = () => {
 
         const radiusScale = state.reactive ? 1.0 + smoothKick * 0.55 + smoothEnergy * 0.2 : 1.0;
         for (const p of particles) {
-          const px = p.x * w;
-          const py = p.y * h;
+          const px = p.x * w + shakePxX * 0.85;
+          const py = p.y * h + shakePxY * 0.85;
           const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(p.phase));
           const alpha = Math.min(1.0, op * 0.8 * pulse * reactGlow);
           const [pr, pg, pb] = p.group === 1 ? [p1r, p1g, p1b] : [p2r, p2g, p2b];

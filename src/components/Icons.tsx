@@ -91,3 +91,12 @@ export const DownloadIcon: React.FC<IconProps> = ({ className = "w-3.5 h-3.5" })
     <path d="M5 17.5V19A1 1 0 0 0 6 20H18A1 1 0 0 0 19 19V17.5" />
   </svg>
 );
+
+
+export const WallpaperEngineIcon: React.FC<IconProps> = ({ className = "w-3.5 h-3.5" }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <path d="M12 2.5L20 7.1V16.9L12 21.5L4 16.9V7.1L12 2.5Z" />
+    <circle cx="12" cy="12" r="3.4" />
+    <path d="M12 6.5V8.6M12 15.4V17.5M6.8 9.4L8.7 10.4M15.3 13.6L17.2 14.6M17.2 9.4L15.3 10.4M8.7 13.6L6.8 14.6" />
+  </svg>
+);

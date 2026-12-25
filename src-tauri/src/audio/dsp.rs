@@ -1,4 +1,5 @@
 use super::dsp_primitives::{db_to_lin, soft_clip, FilterKind, SmoothedParam, StereoBiquad};
+use super::shake::{ShakeAnalyzer, ShakeSignal};
 use crate::config::{AppConfig, AudioOutputConfig};
 use std::f32::consts::TAU;
 
@@ -59,6 +60,7 @@ pub struct MasterDsp {
     osc_pos: usize,
     vibe_rms: f32,
     vibe_kick_energy: f32,
+    shake: ShakeAnalyzer,
 }
 
 impl MasterDsp {
@@ -108,6 +110,7 @@ impl MasterDsp {
             osc_pos: 0,
             vibe_rms: 0.0,
             vibe_kick_energy: 0.0,
+            shake: ShakeAnalyzer::new(sr),
         };
         dsp.apply_config(cfg, false, false);
         dsp
@@ -154,6 +157,7 @@ impl MasterDsp {
             .configure(FilterKind::LowPass, sr, self.master_lpf_hz, 0.72, 0.0);
         self.bridge_lpf
             .configure(FilterKind::LowPass, sr, self.bridge_lpf_hz, 0.70, 0.0);
+        self.shake.set_sample_rate(sr);
         self.reconfigure_eq();
     }
 
@@ -372,8 +376,13 @@ impl MasterDsp {
         // Full-rate raw mono capture ring for variable ms Time Base oscilloscope
         self.osc_ring[self.osc_pos] = mono.clamp(-1.0, 1.0);
         self.osc_pos = (self.osc_pos + 1) % OSC_RAW_LEN;
+        self.shake.process_sample(mono);
 
         (l, r)
+    }
+
+    pub fn shake_signal(&self) -> ShakeSignal {
+        self.shake.snapshot()
     }
 
     pub fn visualizer_snapshot(&self) -> [f32; VISUALIZER_BINS] {
