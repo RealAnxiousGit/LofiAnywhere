@@ -17,7 +17,7 @@ pub enum HotkeyAction {
     LoopTrack,
 }
 
-fn dispatch_action(app: &AppHandle, action: HotkeyAction) {
+pub(crate) fn dispatch_action(app: &AppHandle, action: HotkeyAction) {
     let audio = app.state::<AudioHost>();
     match action {
         HotkeyAction::ToggleOverlay => toggle_overlay_async(app.clone(), true),
@@ -70,6 +70,10 @@ pub fn sync_hotkeys(app: &AppHandle, keybinds: &KeybindsConfig) -> Result<(), St
         let Some(combo) = maybe_combo.map(str::trim).filter(|s| !s.is_empty()) else {
             continue;
         };
+        if crate::vibe_toys::is_mouse_combo(combo) {
+            // Mouse-button shortcuts are polled by vibe_toys::start_playback_mouse_watcher.
+            continue;
+        }
         let app_handle = app.clone();
         gs.on_shortcut(combo, move |_app, _shortcut, event| {
             if event.state == ShortcutState::Pressed {

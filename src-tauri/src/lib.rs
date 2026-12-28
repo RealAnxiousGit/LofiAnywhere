@@ -9,6 +9,7 @@ pub mod notify;
 pub mod tray;
 pub mod updater;
 pub mod vibe;
+pub mod vibe_toys;
 pub mod wallpaper_shake;
 pub mod window;
 
@@ -42,6 +43,7 @@ pub fn run() {
         .manage(updater::UpdateState::default())
         .manage(wallpaper_shake::WallpaperShakeState::default())
         .manage(keystroke_bridge::KeystrokeBridgeState::default())
+        .manage(vibe_toys::VibeToysState::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_initial_state,
             commands::get_playback_snapshot,
@@ -112,6 +114,7 @@ pub fn run() {
             media_monitor::start_media_monitor(handle.clone());
             handle.state::<wallpaper_shake::WallpaperShakeState>().start(handle.clone());
             keystroke_bridge::start_keystroke_monitor(handle.clone());
+            vibe_toys::start_playback_mouse_watcher(handle.clone());
             let handle_upd = handle.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(1500));

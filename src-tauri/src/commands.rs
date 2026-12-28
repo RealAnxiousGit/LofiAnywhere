@@ -6,8 +6,8 @@ use crate::audio::recorder::{build_default_export_path, export_pcm_to_target, Ac
 use crate::audio::theory::{decode_vibe_seed, voice_lead_progression};
 use crate::audio::AudioHost;
 use crate::config::{
-    eq_preset_bands, sanitize_scope_gradient, AppConfig, AudioOutputConfig, KeybindsConfig,
-    SessionsConfig, VibeModeConfig,
+    eq_preset_bands, sanitize_gradient_presets, sanitize_scope_gradient, AppConfig,
+    AudioOutputConfig, KeybindsConfig, SessionsConfig, VibeModeConfig,
 };
 use crate::hotkeys::sync_hotkeys;
 use crate::keystroke_bridge::{
@@ -18,6 +18,7 @@ use crate::updater::{
     download_and_stage_update, spawn_updater_helper, UpdateInfo, UpdateState,
 };
 use crate::vibe::{exit_screensaver_to_top, refresh_vibe_window, toggle_vibe_mode};
+use crate::vibe_toys::{has_any_toy_bind, VibeToysState};
 use crate::wallpaper_shake::{WallpaperShakeState, WallpaperStatusPayload};
 use crate::window::{
     apply_glass_window, finalize_hide_overlay, quit_application, request_close_overlay,
@@ -81,6 +82,9 @@ pub struct VibeFramePayload {
     pub scope_color_mode: String,
     pub scope_gradient: Vec<String>,
     pub scope_rainbow: bool,
+    pub particle_rainbow: bool,
+    pub vibe_shifted_colors: bool,
+    pub use_desktop_audio: bool,
     pub scope_punch: f32,
     pub scope_boost: f32,
     pub scope_thickness: f32,
@@ -101,6 +105,18 @@ pub struct VibeFramePayload {
     pub reactive: bool,
     pub audio_energy: f32,
     pub kick_energy: f32,
+    pub pull_active: bool,
+    pub push_active: bool,
+    pub magnetize_active: bool,
+    pub explode_seq: u32,
+    pub strike_seq: u32,
+    pub mood: String,
+    pub key_root: String,
+    pub mode: String,
+    pub track_number: u32,
+    pub chord_tension: f32,
+    pub flow_progress: f32,
+    pub phase: String,
 }
 
 fn read_recording_status(audio: &AudioHost) -> RecordingStatusPayload {
@@ -160,11 +176,26 @@ pub async fn get_vibe_frame(app: AppHandle, audio: State<'_, AudioHost>) -> Resu
     } else {
         audio.vibe_audio_snapshot(time_base_ms, scope_boost)
     };
-    let cursor = if cfg.vibe.mouse_control {
+    let ctrl = app.state::<AppControlState>();
+    let vibe_active = ctrl.vibe_active.load(Ordering::Acquire);
+    let recording_kb = ctrl.is_recording_keybind.load(Ordering::Acquire);
+    let toy = app
+        .state::<VibeToysState>()
+        .poll_and_update(&cfg.keybinds, vibe_active, recording_kb);
+    audio.update_toy_sfx(&toy);
+    if toy.explode_fired {
+        app.state::<WallpaperShakeState>().inject_explode_impulse();
+    }
+    if toy.strike_fired {
+        app.state::<WallpaperShakeState>().inject_strike_impulse();
+    }
+    let need_cursor = cfg.vibe.mouse_control || has_any_toy_bind(&cfg.keybinds);
+    let cursor = if need_cursor {
         crate::vibe::normalized_vibe_cursor(&app)
     } else {
         None
     };
+    let music_ctx = audio.vibe_music_context();
     let (shake_x, shake_y) = if cfg.vibe.screen_shake {
         app.state::<WallpaperShakeState>().current_offset()
     } else {
@@ -193,6 +224,9 @@ pub async fn get_vibe_frame(app: AppHandle, audio: State<'_, AudioHost>) -> Resu
         scope_color_mode,
         scope_gradient: sanitize_scope_gradient(&cfg.vibe.scope_gradient),
         scope_rainbow: cfg.vibe.scope_rainbow,
+        particle_rainbow: cfg.vibe.particle_rainbow,
+        vibe_shifted_colors: cfg.vibe.vibe_shifted_colors,
+        use_desktop_audio: cfg.vibe.use_desktop_audio,
         scope_punch: cfg.vibe.scope_punch.clamp(0.5, 3.0),
         scope_boost,
         scope_thickness: cfg.vibe.scope_thickness.clamp(0.4, 3.0),
@@ -213,6 +247,18 @@ pub async fn get_vibe_frame(app: AppHandle, audio: State<'_, AudioHost>) -> Resu
         reactive: cfg.vibe.reactive,
         audio_energy,
         kick_energy,
+        pull_active: toy.pull_active,
+        push_active: toy.push_active,
+        magnetize_active: toy.magnetize_active,
+        explode_seq: toy.explode_seq,
+        strike_seq: toy.strike_seq,
+        mood: music_ctx.mood,
+        key_root: music_ctx.key_root,
+        mode: music_ctx.mode,
+        track_number: music_ctx.track_number,
+        chord_tension: music_ctx.chord_tension,
+        flow_progress: music_ctx.flow_progress,
+        phase: music_ctx.phase,
     })
 }
 
@@ -545,6 +591,13 @@ pub async fn update_vibe_settings(
             "solid".to_string()
         };
         c.vibe.scope_gradient = sanitize_scope_gradient(&c.vibe.scope_gradient);
+        c.vibe.saved_gradients = sanitize_gradient_presets(&c.vibe.saved_gradients);
+        if let Some(ref aid) = c.vibe.active_gradient_id {
+            if !c.vibe.saved_gradients.iter().any(|p| p.id == *aid) {
+                c.vibe.active_gradient_id = None;
+            }
+        }
+        c.vibe.toy_sfx_volume = c.vibe.toy_sfx_volume.clamp(0.0, 1.0);
         c.vibe.scope_punch = c.vibe.scope_punch.clamp(0.5, 3.0);
         c.vibe.scope_boost = c.vibe.scope_boost.clamp(0.0, 2.0);
         c.vibe.scope_thickness = c.vibe.scope_thickness.clamp(0.4, 3.0);
@@ -554,9 +607,9 @@ pub async fn update_vibe_settings(
         c.vibe.scope_y_offset = c.vibe.scope_y_offset.clamp(-0.50, 0.50);
         c.vibe.particle_speed = c.vibe.particle_speed.clamp(0.3, 10.0);
         c.vibe.particle_direction = c.vibe.particle_direction.map(|d| d.rem_euclid(360.0));
-        c.vibe.shake_intensity = c.vibe.shake_intensity.clamp(0.0, 2.0);
+        c.vibe.shake_intensity = c.vibe.shake_intensity.clamp(0.0, 3.0);
         c.vibe.shake_sensitivity = c.vibe.shake_sensitivity.clamp(0.5, 2.0);
-        c.vibe.shake_decay = c.vibe.shake_decay.clamp(0.5, 2.0);
+        c.vibe.shake_decay = c.vibe.shake_decay.clamp(0.25, 3.0);
     });
     app.state::<WallpaperShakeState>().sync_now();
     refresh_vibe_window(

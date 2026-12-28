@@ -125,6 +125,11 @@ pub struct KeybindsConfig {
     pub mute: Option<String>,
     #[serde(alias = "lock_vibe")]
     pub loop_track: Option<String>,
+    pub particle_pull: Option<String>,
+    pub particle_push: Option<String>,
+    pub particle_explode: Option<String>,
+    pub particle_strike: Option<String>,
+    pub particle_magnetize: Option<String>,
 }
 
 impl Default for KeybindsConfig {
@@ -137,6 +142,11 @@ impl Default for KeybindsConfig {
             quick_duck: None,
             mute: None,
             loop_track: None,
+            particle_pull: None,
+            particle_push: None,
+            particle_explode: None,
+            particle_strike: None,
+            particle_magnetize: None,
         }
     }
 }
@@ -198,6 +208,14 @@ pub fn default_scope_gradient() -> Vec<String> {
     vec!["#E89D48".to_string(), "#F2635F".to_string()]
 }
 
+fn default_shake_intensity() -> f32 {
+    0.80
+}
+
+fn default_shake_decay() -> f32 {
+    0.70
+}
+
 fn default_unit_scale() -> f32 {
     1.0
 }
@@ -221,6 +239,48 @@ pub fn sanitize_scope_gradient(stops: &[String]) -> Vec<String> {
     }
 }
 
+fn default_toy_sfx_enabled() -> bool {
+    true
+}
+
+fn default_toy_sfx_volume() -> f32 {
+    0.75
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GradientPreset {
+    pub id: String,
+    pub name: String,
+    pub stops: Vec<String>,
+}
+
+pub fn sanitize_gradient_presets(presets: &[GradientPreset]) -> Vec<GradientPreset> {
+    let mut out = Vec::new();
+    for (idx, p) in presets.iter().take(32).enumerate() {
+        let mut id = p.id.trim().to_string();
+        if id.is_empty() {
+            id = format!("grad_{}", idx + 1);
+        }
+        // Keep IDs unique without overwriting user presets.
+        if out.iter().any(|existing: &GradientPreset| existing.id == id) {
+            let mut suffix = 2usize;
+            while out.iter().any(|e| e.id == format!("{id}_{suffix}")) {
+                suffix += 1;
+            }
+            id = format!("{id}_{suffix}");
+        }
+        let raw_name = p.name.trim();
+        let name: String = if raw_name.is_empty() {
+            format!("Custom {}", idx + 1)
+        } else {
+            raw_name.chars().take(32).collect()
+        };
+        let stops = sanitize_scope_gradient(&p.stops);
+        out.push(GradientPreset { id, name, stops });
+    }
+    out
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct VibeModeConfig {
@@ -241,7 +301,19 @@ pub struct VibeModeConfig {
     #[serde(default = "default_scope_gradient")]
     pub scope_gradient: Vec<String>,
     #[serde(default)]
+    pub saved_gradients: Vec<GradientPreset>,
+    #[serde(default)]
+    pub active_gradient_id: Option<String>,
+    #[serde(default)]
     pub scope_rainbow: bool,
+    #[serde(default)]
+    pub particle_rainbow: bool,
+    #[serde(default)]
+    pub vibe_shifted_colors: bool,
+    #[serde(default = "default_toy_sfx_enabled")]
+    pub toy_sfx_enabled: bool,
+    #[serde(default = "default_toy_sfx_volume")]
+    pub toy_sfx_volume: f32,
     #[serde(default = "default_unit_scale")]
     pub scope_punch: f32,
     #[serde(default)]
@@ -268,11 +340,11 @@ pub struct VibeModeConfig {
     pub mouse_control: bool,
     #[serde(default)]
     pub screen_shake: bool,
-    #[serde(default = "default_unit_scale")]
+    #[serde(default = "default_shake_intensity")]
     pub shake_intensity: f32,
     #[serde(default = "default_unit_scale")]
     pub shake_sensitivity: f32,
-    #[serde(default = "default_unit_scale")]
+    #[serde(default = "default_shake_decay")]
     pub shake_decay: f32,
     #[serde(default)]
     pub reactive: bool,
@@ -293,7 +365,13 @@ impl Default for VibeModeConfig {
             scope_color: None,
             scope_color_mode: default_scope_color_mode(),
             scope_gradient: default_scope_gradient(),
+            saved_gradients: Vec::new(),
+            active_gradient_id: None,
             scope_rainbow: false,
+            particle_rainbow: false,
+            vibe_shifted_colors: false,
+            toy_sfx_enabled: default_toy_sfx_enabled(),
+            toy_sfx_volume: default_toy_sfx_volume(),
             scope_punch: 1.0,
             scope_boost: 0.0,
             scope_thickness: 1.0,
@@ -307,9 +385,9 @@ impl Default for VibeModeConfig {
             particle_direction: None,
             mouse_control: false,
             screen_shake: false,
-            shake_intensity: 1.0,
+            shake_intensity: default_shake_intensity(),
             shake_sensitivity: 1.0,
-            shake_decay: 1.0,
+            shake_decay: default_shake_decay(),
             reactive: false,
             use_desktop_audio: false,
         }
@@ -491,9 +569,9 @@ mod tests {
         assert!((cfg.vibe.scope_y_offset - 0.0).abs() < 1e-4);
         assert!(!cfg.vibe.mouse_control);
         assert!(!cfg.vibe.screen_shake);
-        assert!((cfg.vibe.shake_intensity - 1.0).abs() < 1e-4);
+        assert!((cfg.vibe.shake_intensity - 0.80).abs() < 1e-4);
         assert!((cfg.vibe.shake_sensitivity - 1.0).abs() < 1e-4);
-        assert!((cfg.vibe.shake_decay - 1.0).abs() < 1e-4);
+        assert!((cfg.vibe.shake_decay - 0.70).abs() < 1e-4);
         assert_eq!(cfg.vibe.layer, "screensaver");
         assert_eq!(cfg.vibe.max_fps, 120);
         assert_eq!(
@@ -519,9 +597,52 @@ mod tests {
         assert!(cfg.vibe.scope_rainbow);
         assert!(cfg.vibe.mouse_control);
         assert!(!cfg.vibe.screen_shake);
-        assert!((cfg.vibe.shake_intensity - 1.0).abs() < 1e-4);
+        assert!((cfg.vibe.shake_intensity - 0.80).abs() < 1e-4);
         assert!((cfg.vibe.shake_sensitivity - 1.0).abs() < 1e-4);
-        assert!((cfg.vibe.shake_decay - 1.0).abs() < 1e-4);
+        assert!((cfg.vibe.shake_decay - 0.70).abs() < 1e-4);
+    }
+
+    #[test]
+    fn vibe_config_v140_json_deserializes_with_v141_defaults_and_preserves_saved_gradients() {
+        let raw = r##"{"vibe":{"hw_accel":true,"layer":"top","opacity":0.7,"screen_shake":true,"shake_intensity":1.5}}"##;
+        let cfg: AppConfig = serde_json::from_str(raw).unwrap();
+        assert!(cfg.vibe.saved_gradients.is_empty());
+        assert!(cfg.vibe.active_gradient_id.is_none());
+        assert!(!cfg.vibe.particle_rainbow);
+        assert!(!cfg.vibe.vibe_shifted_colors);
+        assert!(cfg.vibe.toy_sfx_enabled);
+        assert!((cfg.vibe.toy_sfx_volume - 0.75).abs() < 1e-4);
+        assert!(cfg.keybinds.particle_pull.is_none());
+        assert!(cfg.keybinds.particle_magnetize.is_none());
+
+        let sanitized = sanitize_gradient_presets(&[
+            GradientPreset {
+                id: "dup".into(),
+                name: "Warm Dusk".into(),
+                stops: vec!["#ff943e".into(), "#f2635f".into()],
+            },
+            GradientPreset {
+                id: "dup".into(),
+                name: "   ".into(),
+                stops: vec!["bad".into()],
+            },
+        ]);
+        assert_eq!(sanitized.len(), 2);
+        assert_ne!(sanitized[0].id, sanitized[1].id);
+        assert_eq!(sanitized[0].stops, vec!["#FF943E", "#F2635F"]);
+        assert_eq!(sanitized[1].name, "Custom 2");
+        assert_eq!(sanitized[1].stops, default_scope_gradient());
+
+        let test_path = std::env::temp_dir().join("lofianywhere_grad_persist_test.json");
+        let _ = fs::remove_file(&test_path);
+        let mut with_saved = AppConfig::default();
+        with_saved.vibe.saved_gradients = sanitized.clone();
+        with_saved.vibe.active_gradient_id = Some(sanitized[0].id.clone());
+        save_config_to_path(&with_saved, &test_path).unwrap();
+        let reloaded = load_config_from_path(&test_path);
+        let _ = fs::remove_file(&test_path);
+        assert_eq!(reloaded.vibe.saved_gradients, sanitized);
+        assert_eq!(reloaded.vibe.active_gradient_id.as_deref(), Some("dup"));
     }
 
     #[test]

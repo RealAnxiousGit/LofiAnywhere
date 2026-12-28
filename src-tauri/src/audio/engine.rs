@@ -5,6 +5,7 @@ use super::history::TrackSpec;
 use super::radio::build_track_spec;
 use super::sequencer::{CountInState, Sequencer};
 use super::theory::{encode_vibe_seed, VibeSeed};
+use super::toy_sfx::{ToySfxControl, ToySfxSynth};
 use super::voices::{GuitarBank, KeysTimbre, LeadTimbre, LofiBass, RhodesBank, TypingSynth};
 use crate::config::AppConfig;
 use chrono::Local;
@@ -39,6 +40,17 @@ pub struct PlaybackSnapshot {
     pub rewind_depth: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VibeMusicContext {
+    pub mood: String,
+    pub key_root: String,
+    pub mode: String,
+    pub track_number: u32,
+    pub chord_tension: f32,
+    pub flow_progress: f32,
+    pub phase: String,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct KeyEventMsg {
     pub vk_code: u16,
@@ -54,6 +66,8 @@ pub struct AudioEngine {
     drums: AcousticDrumKit,
     ambience: AmbienceGen,
     typing: TypingSynth,
+    toy_sfx: ToySfxSynth,
+    pub toy_sfx_ctrl: Arc<ToySfxControl>,
     key_rx: Receiver<KeyEventMsg>,
     recorder_tx: Option<Sender<[f32; 2]>>,
     pending_recorder_tx: Option<Sender<[f32; 2]>>,
@@ -78,6 +92,8 @@ impl AudioEngine {
         let drums = AcousticDrumKit::new(sr);
         let ambience = AmbienceGen::new(sr);
         let typing = TypingSynth::new(sr);
+        let toy_sfx = ToySfxSynth::new(sr);
+        let toy_sfx_ctrl = Arc::new(ToySfxControl::default());
         let dsp = MasterDsp::new(sr, &cfg);
         let seq = Sequencer::new(sr, &cfg);
         Self {
@@ -88,6 +104,8 @@ impl AudioEngine {
             drums,
             ambience,
             typing,
+            toy_sfx,
+            toy_sfx_ctrl,
             key_rx,
             recorder_tx: None,
             pending_recorder_tx: None,
@@ -115,6 +133,7 @@ impl AudioEngine {
         self.drums.set_sample_rate(sr);
         self.ambience.set_sample_rate(sr);
         self.typing.set_sample_rate(sr);
+        self.toy_sfx.set_sample_rate(sr);
         self.dsp.set_sample_rate(sr);
         self.seq.set_sample_rate(sr);
     }
@@ -274,6 +293,36 @@ impl AudioEngine {
         self.dsp.shake_signal()
     }
 
+    pub fn vibe_music_context(&self) -> VibeMusicContext {
+        let t = &self.seq.track;
+        let chord = self.seq.current_chord_symbol();
+        let lower = chord.to_ascii_lowercase();
+        let chord_tension = if lower.contains("alt")
+            || lower.contains("dim")
+            || lower.contains("b9")
+            || lower.contains("#9")
+            || lower.contains("13")
+        {
+            0.88
+        } else if lower.contains('7') && !lower.contains("maj") {
+            0.66
+        } else if lower.contains("m9") || lower.contains("min") || lower.contains('m') {
+            0.40
+        } else {
+            0.16
+        };
+        let flow_progress = (self.seq.bar_index as f32 / t.total_bars.max(1) as f32).clamp(0.0, 1.0);
+        VibeMusicContext {
+            mood: t.mood.clone(),
+            key_root: t.key_root.clone(),
+            mode: t.mode.clone(),
+            track_number: t.track_number,
+            chord_tension,
+            flow_progress,
+            phase: self.seq.current_phase().as_str().to_string(),
+        }
+    }
+
     #[inline]
     pub fn render_stereo_frame(&mut self) -> (f32, f32) {
         // Drain pending keyboard typing events cleanly on the audio thread
@@ -348,11 +397,24 @@ impl AudioEngine {
             typing,
             self.sample_counter,
         );
+        let (pull_h, push_h, mag_h) = self.toy_sfx.sync_control(&self.toy_sfx_ctrl);
+        let (tx_l, tx_r) = self.toy_sfx.next_sample(pull_h, push_h, mag_h);
+        let final_out = if (tx_l != 0.0 || tx_r != 0.0) && self.cfg.vibe.toy_sfx_enabled && !self.is_muted {
+            let gain = self.cfg.vibe.toy_sfx_volume.clamp(0.0, 1.0)
+                * self.cfg.master_volume.clamp(0.0, 1.0)
+                * 1.15;
+            (
+                (out.0 + tx_l * gain).tanh(),
+                (out.1 + tx_r * gain).tanh(),
+            )
+        } else {
+            out
+        };
         if let Some(ref tx) = self.recorder_tx {
             let _ = tx.try_send([out.0, out.1]);
         }
         self.sample_counter = self.sample_counter.wrapping_add(1);
-        out
+        final_out
     }
 }
 

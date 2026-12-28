@@ -268,6 +268,10 @@ export const App: React.FC = () => {
     document.documentElement.setAttribute("data-glass", config.glass_window ? "true" : "false");
   }, [config]);
 
+  useEffect(() => {
+    void api.setRecordingKeybind(isRecordingKey);
+  }, [isRecordingKey]);
+
   // Fast 100ms poll during bar-synced count-in, 500ms elapsed timer tick while recording
   const isCountingIn = countInWaiting || countInBeat !== null;
   useEffect(() => {

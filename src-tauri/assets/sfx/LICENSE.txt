@@ -1,0 +1,5 @@
+Public Domain Sound Effects bundled with LofiAnywhere
+All source recordings are verified Public Domain on Wikimedia Commons:
+- explode_1.wav: File:Explosion 10.ogg (https://commons.wikimedia.org/wiki/File:Explosion_10.ogg)
+- explode_2.wav: File:Explosion-LS100155.ogg (https://commons.wikimedia.org/wiki/File:Explosion-LS100155.ogg)
+- strike_1.wav, strike_2.wav: excerpts from File:Storm thunderbolts.ogg (https://commons.wikimedia.org/wiki/File:Storm_thunderbolts.ogg)

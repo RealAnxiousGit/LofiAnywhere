@@ -1,7 +1,7 @@
 use super::dsp_primitives::{Biquad, FilterKind};
 use std::f32::consts::TAU;
 
-pub const MAX_SHAKE_PX: f32 = 30.0;
+pub const MAX_SHAKE_PX: f32 = 72.0;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ShakeSignal {
@@ -150,6 +150,11 @@ pub struct ShakePhysics {
     prev_punch: f32,
     angle: f32,
     shimmer_phase: f32,
+    extra_ceiling: f32,
+    burst_energy: f32,
+    burst_phase: f32,
+    burst_dir_x: f32,
+    burst_dir_y: f32,
     rng: u64,
 }
 
@@ -169,6 +174,11 @@ impl ShakePhysics {
             prev_punch: 0.0,
             angle: 0.9,
             shimmer_phase: 0.0,
+            extra_ceiling: 0.0,
+            burst_energy: 0.0,
+            burst_phase: 0.0,
+            burst_dir_x: 0.0,
+            burst_dir_y: 1.0,
             rng: 0x9E37_79B9_7F4A_7C15,
         }
     }
@@ -179,6 +189,18 @@ impl ShakePhysics {
         self.vel_x = 0.0;
         self.vel_y = 0.0;
         self.prev_punch = 0.0;
+        self.extra_ceiling = 0.0;
+        self.burst_energy = 0.0;
+    }
+
+    pub fn inject_impulse(&mut self, dx: f32, dy: f32, magnitude: f32) {
+        let mag = magnitude.clamp(0.0, 5200.0);
+        self.vel_x += dx * mag;
+        self.vel_y += dy * mag;
+        self.extra_ceiling = MAX_SHAKE_PX;
+        self.burst_energy = (mag / 3200.0).clamp(0.45, 1.35);
+        self.burst_dir_x = dx;
+        self.burst_dir_y = dy;
     }
 
     #[inline]
@@ -200,62 +222,92 @@ impl ShakePhysics {
         decay: f32,
     ) -> (f32, f32) {
         let dt = dt.clamp(0.001, 0.05);
-        let intensity = intensity.clamp(0.0, 2.0);
+        let intensity = intensity.clamp(0.0, 3.0);
         let sens = sensitivity.clamp(0.5, 2.0);
-        let decay = decay.clamp(0.5, 2.0);
+        let speed = decay.clamp(0.25, 3.0);
+        let sim_dt = (dt * speed).clamp(0.001, 0.08);
 
         let energy = (sig.weighted_energy * sens).clamp(0.0, 2.5);
         let punch = (sig.sub_punch * sens).clamp(0.0, 2.5);
         let mid = (sig.mid_subtle * sens).clamp(0.0, 1.5);
 
         let gate = 0.015;
-        let active = intensity > 0.001 && (energy > gate || punch > gate || mid > gate);
+        let audio_active = intensity > 0.001 && (energy > gate || punch > gate || mid > gate);
+        let impulse_active = self.extra_ceiling > 0.05 || self.burst_energy > 0.01;
+        let active = audio_active || impulse_active;
 
-        if active {
-            // Heavy directional recoil on rising sub/kick transients.
+        let drive = intensity.powf(1.45);
+        if audio_active {
+            // Progressive curve keeps 80% defaults calm and musical while 300% hits hard.
             let rise = (punch - self.prev_punch).max(0.0);
-            if rise > 0.055 {
+            if rise > 0.06 {
                 let step_angle = 1.65 + self.next_rand() * 2.2;
                 self.angle = (self.angle + step_angle) % TAU;
                 // Slightly favor vertical punch for grounded camera recoil.
                 let dx = self.angle.cos() * 0.82;
                 let dy = self.angle.sin() * 1.15;
-                let impulse = (rise * 420.0 + energy * 95.0) * intensity;
+                let impulse = (rise * 420.0 + energy * 105.0) * drive;
                 self.vel_x += dx * impulse;
                 self.vel_y += dy * impulse;
             }
 
             // Sustained weighted rumble during deep sub drops.
-            self.shimmer_phase = (self.shimmer_phase + dt * 27.0) % TAU;
-            if energy > 0.04 {
-                let sway_mag = ((energy - 0.04).max(0.0) * 140.0) * intensity;
-                self.vel_x += (self.shimmer_phase * 0.73).sin() * sway_mag * dt * 10.0;
-                self.vel_y += (self.shimmer_phase * 1.13).cos() * sway_mag * dt * 10.0;
+            self.shimmer_phase = (self.shimmer_phase + dt * 28.0 * speed) % TAU;
+            if energy > 0.045 {
+                let sway_mag = ((energy - 0.045).max(0.0) * 145.0) * drive;
+                self.vel_x += (self.shimmer_phase * 0.73).sin() * sway_mag * sim_dt * 10.0;
+                self.vel_y += (self.shimmer_phase * 1.13).cos() * sway_mag * sim_dt * 10.0;
             }
 
             // Subtle high-damped shimmer for midrange instruments (never overrides sub hits).
-            if mid > 0.03 {
-                let micro = (mid - 0.03).min(0.4) * 32.0 * intensity;
-                self.vel_x += (self.shimmer_phase * 1.9).cos() * micro * dt * 8.0;
-                self.vel_y += (self.shimmer_phase * 2.3).sin() * micro * dt * 8.0;
+            if mid > 0.04 {
+                let micro = (mid - 0.04).max(0.0).min(0.35) * 26.0 * drive;
+                self.vel_x += (self.shimmer_phase * 1.9).cos() * micro * sim_dt * 8.0;
+                self.vel_y += (self.shimmer_phase * 2.3).sin() * micro * sim_dt * 8.0;
             }
         }
         self.prev_punch = self.prev_punch * 0.65 + punch * 0.35;
+        self.extra_ceiling *= (-dt * 2.6).exp();
+        if self.extra_ceiling < 0.05 {
+            self.extra_ceiling = 0.0;
+        }
 
-        // Critically damped spring pulls wallpaper back to exact center.
-        let stiffness = 115.0 * decay;
-        let damping = 18.5 * decay.sqrt();
+        // Heavy multi-oscillation aftershock tremors for Explode and Strike hits.
+        if self.burst_energy > 0.01 {
+            self.burst_phase = (self.burst_phase + dt * 48.0) % TAU;
+            let osc_a = self.burst_phase.sin() * 0.9 + (self.burst_phase * 1.73).cos() * 0.6;
+            let osc_b = (self.burst_phase * 1.37).cos() * 0.85 + (self.burst_phase * 2.21).sin() * 0.55;
+            let tremor = self.burst_energy * 1650.0;
+            // Combine primary impact direction with cross-axis violent rattle.
+            self.vel_x += (osc_a * self.burst_dir_x + osc_b * (-self.burst_dir_y)) * tremor * sim_dt * 1.4;
+            self.vel_y += (osc_a * self.burst_dir_y + osc_b * self.burst_dir_x) * tremor * sim_dt * 1.4;
+            self.burst_energy *= (-dt * 5.8).exp();
+            if self.burst_energy < 0.01 {
+                self.burst_energy = 0.0;
+            }
+        }
+
+        // Decay directly scales shake speed: low = slow heavy drift, high = fast snappy rattle.
+        let stiffness = 135.0 * speed.powf(1.35);
+        let damping = 17.0 * speed.powf(0.85);
         let ax = -stiffness * self.pos_x - damping * self.vel_x;
         let ay = -stiffness * self.pos_y - damping * self.vel_y;
-        self.vel_x += ax * dt;
-        self.vel_y += ay * dt;
-        self.pos_x += self.vel_x * dt;
-        self.pos_y += self.vel_y * dt;
+        self.vel_x += ax * sim_dt;
+        self.vel_y += ay * sim_dt;
+        self.pos_x += self.vel_x * sim_dt;
+        self.pos_y += self.vel_y * sim_dt;
 
-        // Soft-clamp strictly inside MAX_SHAKE_PX so overscan borders never expose.
+        // Intensity controls max travel envelope while Explode/Strike impulses can push up to MAX_SHAKE_PX.
+        let audio_cap = (intensity.powf(1.35) * 16.5).clamp(0.0, MAX_SHAKE_PX);
+        let max_travel = audio_cap.max(self.extra_ceiling).clamp(0.0, MAX_SHAKE_PX);
         let mag = self.pos_x.hypot(self.pos_y);
-        if mag > 0.0001 {
-            let clamped = MAX_SHAKE_PX * (mag / MAX_SHAKE_PX).tanh();
+        if max_travel < 0.001 {
+            self.pos_x = 0.0;
+            self.pos_y = 0.0;
+            self.vel_x = 0.0;
+            self.vel_y = 0.0;
+        } else if mag > 0.0001 {
+            let clamped = max_travel * (mag / max_travel).tanh();
             let scale = clamped / mag;
             self.pos_x *= scale;
             self.pos_y *= scale;
@@ -325,27 +377,70 @@ mod tests {
 
     #[test]
     fn shake_physics_stays_within_overscan_bounds_and_settles_to_zero() {
-        let mut phys = ShakePhysics::new();
-        let mut max_disp = 0.0_f32;
+        let mut phys_def = ShakePhysics::new();
+        let mut phys_3 = ShakePhysics::new();
+        let mut max_def = 0.0_f32;
+        let mut max_3 = 0.0_f32;
         for step_i in 0..120 {
             let hit = if step_i % 12 == 0 {
                 ShakeSignal { weighted_energy: 1.5, sub_punch: 1.5, mid_subtle: 0.4 }
             } else {
                 ShakeSignal { weighted_energy: 0.9, sub_punch: 0.4, mid_subtle: 0.2 }
             };
-            let (x, y) = phys.step(hit, 1.0 / 120.0, 2.0, 2.0, 0.5);
-            assert!(x.is_finite() && y.is_finite());
-            let disp = x.hypot(y);
-            assert!(disp <= MAX_SHAKE_PX + 1e-3, "Displacement exceeded overscan limit: {disp}");
-            max_disp = max_disp.max(disp);
+            let (xd, yd) = phys_def.step(hit, 1.0 / 120.0, 0.80, 1.0, 0.70);
+            let (x3, y3) = phys_3.step(hit, 1.0 / 120.0, 3.0, 1.5, 1.0);
+            assert!(xd.is_finite() && yd.is_finite() && x3.is_finite() && y3.is_finite());
+            let dd = xd.hypot(yd);
+            let d3 = x3.hypot(y3);
+            assert!(dd <= 12.5, "Calm 80% default should stay subtle: {dd}");
+            assert!(d3 <= MAX_SHAKE_PX + 1e-3, "Displacement exceeded overscan limit: {d3}");
+            max_def = max_def.max(dd);
+            max_3 = max_3.max(d3);
         }
-        assert!(max_disp > 10.0, "Expected strong recoil under max sub burst, got {max_disp}");
+        assert!(max_3 > max_def * 2.5, "Expected 3.0x intensity ({max_3}) to greatly exceed 0.8x ({max_def})");
 
         // Silence should settle cleanly back to exact (0, 0) with zero residual jitter.
         let mut final_pos = (0.0, 0.0);
         for _ in 0..240 {
-            final_pos = phys.step(ShakeSignal::default(), 1.0 / 120.0, 1.0, 1.0, 1.0);
+            final_pos = phys_3.step(ShakeSignal::default(), 1.0 / 120.0, 1.0, 1.0, 1.0);
         }
         assert_eq!(final_pos, (0.0, 0.0), "Expected clean zero settle, got {final_pos:?}");
+    }
+
+    #[test]
+    fn higher_decay_speeds_up_shake_and_settle() {
+        let mut slow = ShakePhysics::new();
+        let mut fast = ShakePhysics::new();
+        slow.inject_impulse(0.6, 0.8, 1200.0);
+        fast.inject_impulse(0.6, 0.8, 1200.0);
+
+        let mut slow_dist = 0.0_f32;
+        let mut fast_dist = 0.0_f32;
+        for _ in 0..45 {
+            let (sx, sy) = slow.step(ShakeSignal::default(), 1.0 / 60.0, 1.0, 1.0, 0.4);
+            let (fx, fy) = fast.step(ShakeSignal::default(), 1.0 / 60.0, 1.0, 1.0, 2.5);
+            slow_dist = sx.hypot(sy);
+            fast_dist = fx.hypot(fy);
+        }
+        assert!(
+            fast_dist < slow_dist,
+            "Higher decay should settle faster: fast={fast_dist}, slow={slow_dist}"
+        );
+
+        let mut burst = ShakePhysics::new();
+        burst.inject_impulse(0.5, 0.86, 3600.0);
+        let mut peak = 0.0_f32;
+        let mut aftershock_disp = 0.0_f32;
+        for i in 0..180 {
+            let (x, y) = burst.step(ShakeSignal::default(), 1.0 / 60.0, 0.0, 1.0, 1.0);
+            let d = x.hypot(y);
+            peak = peak.max(d);
+            if (10..26).contains(&i) {
+                aftershock_disp = aftershock_disp.max(d);
+            }
+        }
+        assert!(peak > 35.0 && peak <= MAX_SHAKE_PX + 1e-3, "Explode impulse peak out of range: {peak}");
+        assert!(aftershock_disp > 8.0, "Expected sustained aftershock motion, got {aftershock_disp}");
+        assert_eq!(burst.step(ShakeSignal::default(), 1.0 / 60.0, 0.0, 1.0, 1.0), (0.0, 0.0));
     }
 }

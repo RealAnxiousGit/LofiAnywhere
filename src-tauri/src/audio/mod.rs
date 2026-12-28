@@ -11,6 +11,7 @@ pub mod recorder;
 pub mod sequencer;
 pub mod shake;
 pub mod theory;
+pub mod toy_sfx;
 pub mod voices;
 
 use crate::config::{load_config, needs_stream_rebuild, save_config, AppConfig, AudioOutputConfig};
@@ -43,6 +44,7 @@ pub struct AudioHost {
     pub recording: Arc<Mutex<Option<ActiveRecording>>>,
     pub loopback_buf: Arc<LoopbackBuffer>,
     pub loopback_vibe_active: Arc<AtomicBool>,
+    pub toy_sfx_ctrl: Arc<toy_sfx::ToySfxControl>,
     device_changed_cb: Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>>,
     out_tx: Sender<OutputCmd>,
 }
@@ -52,7 +54,9 @@ impl AudioHost {
         let cfg = load_config();
         let (key_tx, key_rx) = bounded::<KeyEventMsg>(128);
         let typing_enabled = Arc::new(AtomicBool::new(cfg.stems.typing.enabled));
-        let engine = Arc::new(Mutex::new(AudioEngine::new(48000.0, cfg.clone(), key_rx)));
+        let eng = AudioEngine::new(48000.0, cfg.clone(), key_rx);
+        let toy_sfx_ctrl = Arc::clone(&eng.toy_sfx_ctrl);
+        let engine = Arc::new(Mutex::new(eng));
         let status = Arc::new(Mutex::new(AudioEngineStatus::default()));
         let cached_devices = Arc::new(Mutex::new(enumerate_output_devices()));
         let stream_error_flag = Arc::new(AtomicBool::new(false));
@@ -186,6 +190,7 @@ impl AudioHost {
             recording,
             loopback_buf,
             loopback_vibe_active,
+            toy_sfx_ctrl,
             device_changed_cb,
             out_tx,
         }
@@ -228,6 +233,28 @@ impl AudioHost {
         let (energy, kick) = eng.vibe_energy();
         let audible = eng.is_audible();
         (wave, energy, kick, audible)
+    }
+
+    pub fn vibe_music_context(&self) -> engine::VibeMusicContext {
+        self.engine.lock().vibe_music_context()
+    }
+
+    pub fn update_toy_sfx(&self, snap: &crate::vibe_toys::VibeToySnapshot) {
+        self.toy_sfx_ctrl
+            .pull_held
+            .store(snap.pull_active, Ordering::Release);
+        self.toy_sfx_ctrl
+            .push_held
+            .store(snap.push_active, Ordering::Release);
+        self.toy_sfx_ctrl
+            .magnetize_held
+            .store(snap.magnetize_active, Ordering::Release);
+        self.toy_sfx_ctrl
+            .explode_seq
+            .store(snap.explode_seq, Ordering::Release);
+        self.toy_sfx_ctrl
+            .strike_seq
+            .store(snap.strike_seq, Ordering::Release);
     }
 
     pub fn desktop_oscilloscope_frame_ms(

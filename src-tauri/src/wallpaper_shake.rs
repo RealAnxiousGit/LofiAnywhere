@@ -41,7 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_ERASEBKGND, WM_PAINT, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 
-pub const OVERSCAN_PAD_PX: i32 = 36;
+pub const OVERSCAN_PAD_PX: i32 = 84;
 const STEAM_WPE_URL: &str = "steam://rungameid/431960";
 const WPE_EXES: &[&str] = &[
     "wallpaper64.exe",
@@ -147,6 +147,7 @@ struct ShakeShared {
 
 pub struct WallpaperShakeState {
     shared: Arc<Mutex<ShakeShared>>,
+    pending_impulse: Arc<Mutex<(f32, f32)>>,
     stop_flag: Arc<AtomicBool>,
     launching: Arc<AtomicBool>,
     force_rescan: Arc<AtomicBool>,
@@ -163,6 +164,7 @@ impl Default for WallpaperShakeState {
                 status: WallpaperStatusPayload::default(),
                 hooked_wpe: None,
             })),
+            pending_impulse: Arc::new(Mutex::new((0.0, 0.0))),
             stop_flag: Arc::new(AtomicBool::new(false)),
             launching: Arc::new(AtomicBool::new(false)),
             force_rescan: Arc::new(AtomicBool::new(false)),
@@ -178,6 +180,7 @@ impl WallpaperShakeState {
             return;
         }
         let shared = Arc::clone(&self.shared);
+        let pending_impulse = Arc::clone(&self.pending_impulse);
         let stop_flag = Arc::clone(&self.stop_flag);
         let launching = Arc::clone(&self.launching);
         let force_rescan = Arc::clone(&self.force_rescan);
@@ -227,6 +230,17 @@ impl WallpaperShakeState {
                 let now = Instant::now();
                 let dt = now.duration_since(last_tick).as_secs_f32().clamp(0.001, 0.05);
                 last_tick = now;
+
+                let (imp_x, imp_y) = {
+                    let mut p = pending_impulse.lock();
+                    let val = *p;
+                    *p = (0.0, 0.0);
+                    val
+                };
+                if imp_x.abs() > 0.01 || imp_y.abs() > 0.01 {
+                    let mag = imp_x.hypot(imp_y);
+                    physics.inject_impulse(imp_x / mag, imp_y / mag, mag);
+                }
 
                 let sig = app.state::<AudioHost>().current_shake_signal(use_desktop_audio);
                 let (sx, sy) = if active_any {
@@ -312,6 +326,27 @@ impl WallpaperShakeState {
 
     pub fn sync_now(&self) {
         self.force_rescan.store(true, Ordering::Release);
+    }
+
+    pub fn inject_explode_impulse(&self) {
+        use rand::Rng;
+        let mut rng = rand::thread_rng();
+        let angle: f32 = rng.gen_range(0.0..std::f32::consts::TAU);
+        let mag: f32 = 3800.0;
+        let dx = angle.cos() * 0.85;
+        let dy = angle.sin() * 1.15 + 0.35;
+        let norm = dx.hypot(dy).max(0.001);
+        *self.pending_impulse.lock() = ((dx / norm) * mag, (dy / norm) * mag);
+    }
+
+    pub fn inject_strike_impulse(&self) {
+        use rand::Rng;
+        let mut rng = rand::thread_rng();
+        let dx: f32 = rng.gen_range(-0.35..0.35);
+        let dy: f32 = 1.0;
+        let mag: f32 = 3100.0;
+        let norm = dx.hypot(dy).max(0.001);
+        *self.pending_impulse.lock() = ((dx / norm) * mag, (dy / norm) * mag);
     }
 
     pub fn scan_wpe_now(&self) -> WallpaperStatusPayload {

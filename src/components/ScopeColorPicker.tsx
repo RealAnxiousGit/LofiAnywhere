@@ -1,14 +1,24 @@
-import React from "react";
+import React, { useState } from "react";
+import type { GradientPreset } from "../types";
+import { CloseIcon, PencilIcon } from "./Icons";
 
 interface ScopeColorPickerProps {
   mode: "solid" | "gradient" | string;
   solidColor: string | null;
   themeAccent: string;
   gradientStops: string[];
+  savedGradients: GradientPreset[];
+  activeGradientId: string | null;
   rainbowActive: boolean;
+  vibeShiftedActive: boolean;
   onChangeMode: (mode: "solid" | "gradient") => void;
   onChangeSolid: (hex: string | null) => void;
   onChangeGradient: (stops: string[]) => void;
+  onSelectBuiltInGradient: (stops: string[]) => void;
+  onSelectSavedGradient: (preset: GradientPreset) => void;
+  onSaveNewGradient: () => void;
+  onRenameGradient: (id: string, name: string) => void;
+  onDeleteGradient: (id: string) => void;
   onClose: () => void;
 }
 
@@ -23,12 +33,23 @@ export const ScopeColorPicker: React.FC<ScopeColorPickerProps> = ({
   solidColor,
   themeAccent,
   gradientStops,
+  savedGradients,
+  activeGradientId,
   rainbowActive,
+  vibeShiftedActive,
   onChangeMode,
   onChangeSolid,
   onChangeGradient,
+  onSelectBuiltInGradient,
+  onSelectSavedGradient,
+  onSaveNewGradient,
+  onRenameGradient,
+  onDeleteGradient,
   onClose,
 }) => {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState("");
+
   const activeMode: "solid" | "gradient" = mode === "gradient" ? "gradient" : "solid";
   const stops = gradientStops.length >= 2 ? gradientStops.slice(0, 4) : ["#E89D48", "#F2635F"];
   const effectiveSolid = solidColor ?? themeAccent;
@@ -48,6 +69,15 @@ export const ScopeColorPicker: React.FC<ScopeColorPickerProps> = ({
   const removeStop = (idx: number) => {
     if (stops.length <= 2) return;
     onChangeGradient(stops.filter((_, i) => i !== idx));
+  };
+
+  const commitRename = (id: string) => {
+    const clean = editingName.trim();
+    if (clean) {
+      onRenameGradient(id, clean.slice(0, 32));
+    }
+    setEditingId(null);
+    setEditingName("");
   };
 
   return (
@@ -97,7 +127,7 @@ export const ScopeColorPicker: React.FC<ScopeColorPickerProps> = ({
         </button>
       </div>
 
-      {rainbowActive && (
+      {rainbowActive ? (
         <div
           className="rounded-[3px] border px-2 py-1 text-[10px]"
           style={{
@@ -106,8 +136,21 @@ export const ScopeColorPicker: React.FC<ScopeColorPickerProps> = ({
             color: "var(--accent)",
           }}
         >
-          Rainbow is on and overrides this color.
+          Scope Rainbow is on and overrides this color.
         </div>
+      ) : (
+        vibeShiftedActive && (
+          <div
+            className="rounded-[3px] border px-2 py-1 text-[10px]"
+            style={{
+              borderColor: "var(--border)",
+              backgroundColor: "var(--lcd)",
+              color: "var(--accent)",
+            }}
+          >
+            Vibe-Shifted Colors is on and overrides this color.
+          </div>
+        )
       )}
 
       {activeMode === "solid" ? (
@@ -198,7 +241,7 @@ export const ScopeColorPicker: React.FC<ScopeColorPickerProps> = ({
               <button
                 key={preset.name}
                 type="button"
-                onClick={() => onChangeGradient(preset.stops)}
+                onClick={() => onSelectBuiltInGradient(preset.stops)}
                 className="hw-pad flex flex-1 items-center justify-center gap-1.5 px-1.5 py-1 text-[10px]"
                 style={{
                   backgroundColor: "var(--lcd)",
@@ -215,6 +258,117 @@ export const ScopeColorPicker: React.FC<ScopeColorPickerProps> = ({
               </button>
             ))}
           </div>
+
+          <div className="hw-divider" />
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
+              Saved
+            </span>
+            <button
+              type="button"
+              onClick={onSaveNewGradient}
+              className="hw-pad px-2 py-0.5 text-[10px] font-medium"
+              style={{
+                backgroundColor: "var(--raised)",
+                borderColor: "var(--accent)",
+                color: "var(--accent)",
+              }}
+            >
+              + Save New
+            </button>
+          </div>
+
+          {savedGradients.length === 0 ? (
+            <div className="text-[10px]" style={{ color: "var(--muted)" }}>
+              No saved presets yet.
+            </div>
+          ) : (
+            <div className="flex flex-col gap-1">
+              {savedGradients.map((preset) => {
+                const isActive = activeGradientId === preset.id;
+                const isEditing = editingId === preset.id;
+                return (
+                  <div
+                    key={preset.id}
+                    className="flex items-center gap-1.5 rounded-[3px] border px-1.5 py-1"
+                    style={{
+                      backgroundColor: "var(--lcd)",
+                      borderColor: isActive ? "var(--accent)" : "var(--border)",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onSelectSavedGradient(preset)}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[11px]"
+                      style={{ color: "var(--text)" }}
+                    >
+                      <span
+                        className="inline-block h-3 w-6 shrink-0 rounded-[2px] border border-black/40"
+                        style={{ background: `linear-gradient(to right, ${preset.stops.join(", ")})` }}
+                        aria-hidden="true"
+                      />
+                      {!isEditing && <span className="truncate">{preset.name}</span>}
+                    </button>
+
+                    {isEditing ? (
+                      <input
+                        autoFocus
+                        type="text"
+                        maxLength={32}
+                        aria-label="Rename gradient preset"
+                        value={editingName}
+                        onChange={(e) => setEditingName(e.target.value)}
+                        onBlur={() => commitRename(preset.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            commitRename(preset.id);
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            setEditingId(null);
+                            setEditingName("");
+                          }
+                        }}
+                        className="min-w-0 flex-1 rounded-[2px] border px-1.5 py-0.5 text-[11px]"
+                        style={{
+                          backgroundColor: "var(--surface)",
+                          borderColor: "var(--accent)",
+                          color: "var(--text)",
+                        }}
+                      />
+                    ) : (
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          type="button"
+                          aria-label={`Rename ${preset.name}`}
+                          title="Rename preset"
+                          onClick={() => {
+                            setEditingId(preset.id);
+                            setEditingName(preset.name);
+                          }}
+                          className="rounded-[2px] p-1 hover:opacity-90"
+                          style={{ color: "var(--muted)" }}
+                        >
+                          <PencilIcon className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete ${preset.name}`}
+                          title="Delete preset"
+                          onClick={() => onDeleteGradient(preset.id)}
+                          className="rounded-[2px] p-1 hover:opacity-90"
+                          style={{ color: "var(--danger)" }}
+                        >
+                          <CloseIcon className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </div>

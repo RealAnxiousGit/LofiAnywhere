@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import pkg from "../../package.json";
 import { api } from "../api";
 import type {
@@ -39,6 +39,14 @@ const KEYBIND_ROWS: { key: keyof KeybindsConfig; label: string }[] = [
   { key: "loop_track", label: "Loop Track" },
 ];
 
+const PARTICLE_TOY_KEYBIND_ROWS: { key: keyof KeybindsConfig; label: string }[] = [
+  { key: "particle_pull", label: "Pull (Hold)" },
+  { key: "particle_push", label: "Push (Hold)" },
+  { key: "particle_explode", label: "Explode (Tap)" },
+  { key: "particle_strike", label: "Strike (Tap)" },
+  { key: "particle_magnetize", label: "Magnetize (Hold)" },
+];
+
 const COMPASS_LABELS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 
 function formatParticleDirection(deg: number | null): string {
@@ -68,6 +76,45 @@ function formatKeyCombo(e: React.KeyboardEvent): string | null {
   parts.push(keyName);
   return parts.join("+");
 }
+
+function formatBindDisplay(val: string | null): string {
+  if (!val) return "Unbound";
+  return val
+    .replace(/\bMouseLeft\b/gi, "Left Click")
+    .replace(/\bMouseMiddle\b/gi, "Middle Click")
+    .replace(/\bMouseRight\b/gi, "Right Click");
+}
+
+function normalizeCombo(val: string | null): string | null {
+  if (!val || !val.trim()) return null;
+  const parts = val
+    .split("+")
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean);
+  if (parts.length === 0) return null;
+  const mods: string[] = [];
+  let key = "";
+  for (const p of parts) {
+    if (p === "ctrl" || p === "control") mods.push("ctrl");
+    else if (p === "alt" || p === "option") mods.push("alt");
+    else if (p === "shift") mods.push("shift");
+    else key = p;
+  }
+  mods.sort();
+  return key ? [...mods, key].join("+") : null;
+}
+
+function simplifyBindLabel(label: string): string {
+  return label
+    .replace(/\s*\(Hold\)$/i, "")
+    .replace(/\s*\(Tap\)$/i, "")
+    .replace(/\s*\(20%\)$/i, "");
+}
+
+const ALL_KEYBIND_ROWS: { key: keyof KeybindsConfig; label: string }[] = [
+  ...KEYBIND_ROWS,
+  ...PARTICLE_TOY_KEYBIND_ROWS,
+];
 
 export const SettingsTab: React.FC<SettingsTabProps> = ({
   config,
@@ -100,6 +147,57 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     isBrowserPreview && new URLSearchParams(window.location.search).get("previewPicker") === "1"
   );
   const vibeSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (!capturingKey) return;
+    let active = false;
+    const armTimer = window.setTimeout(() => {
+      active = true;
+    }, 0);
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (!active) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-unbind-btn="true"]')) {
+        // Let the Clear button unbind without recording a mouse click.
+        setCapturingKey(null);
+        onRecordingKeyChange(false);
+        void api.setRecordingKeybind(false);
+        return;
+      }
+      const btnName =
+        e.button === 0
+          ? "MouseLeft"
+          : e.button === 1
+          ? "MouseMiddle"
+          : e.button === 2
+          ? "MouseRight"
+          : null;
+      if (!btnName) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const parts: string[] = [];
+      if (e.ctrlKey) parts.push("Ctrl");
+      if (e.altKey) parts.push("Alt");
+      if (e.shiftKey) parts.push("Shift");
+      parts.push(btnName);
+      void commitKeybind(capturingKey, parts.join("+"));
+    };
+
+    const onContextMenu = (e: MouseEvent) => {
+      if (!active) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+
+    window.addEventListener("mousedown", onMouseDown, true);
+    window.addEventListener("contextmenu", onContextMenu, true);
+    return () => {
+      window.clearTimeout(armTimer);
+      window.removeEventListener("mousedown", onMouseDown, true);
+      window.removeEventListener("contextmenu", onContextMenu, true);
+    };
+  }, [capturingKey]);
 
   const selectedDeviceMeta = devices.devices.find((d) =>
     config.audio_output.device_name
@@ -891,7 +989,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   id="vibe-shake-intensity-slider"
                   type="range"
                   min={0}
-                  max={200}
+                  max={300}
                   step={5}
                   value={Math.round(config.vibe.shake_intensity * 100)}
                   onChange={(e) =>
@@ -939,7 +1037,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       scope_x_offset: 0,
                       scope_y_offset: 0,
                       shake_sensitivity: 1.0,
-                      shake_decay: 1.0,
+                      shake_decay: 0.7,
                     })
                   }
                   className="text-[11px] font-medium underline-offset-2 hover:underline"
@@ -1202,8 +1300,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     <input
                       id="vibe-shake-decay-slider"
                       type="range"
-                      min={50}
-                      max={200}
+                      min={25}
+                      max={300}
                       step={5}
                       value={Math.round(config.vibe.shake_decay * 100)}
                       onChange={(e) =>
@@ -1306,6 +1404,51 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             />
           </div>
 
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-medium" style={{ color: "var(--text)" }}>
+                  Toy SFX
+                </div>
+                <div className="text-[11px]" style={{ color: "var(--muted)" }}>
+                  Sound effects for particle toy keybinds.
+                </div>
+              </div>
+              <HardwareSwitch
+                checked={config.vibe.toy_sfx_enabled}
+                label="Toy SFX"
+                onClick={() =>
+                  updateVibe({ ...config.vibe, toy_sfx_enabled: !config.vibe.toy_sfx_enabled })
+                }
+              />
+            </div>
+
+            {config.vibe.toy_sfx_enabled && (
+              <div>
+                <div className="mb-1 flex justify-between text-xs">
+                  <label htmlFor="vibe-toy-sfx-vol-slider" style={{ color: "var(--muted)" }}>
+                    Toy SFX Volume
+                  </label>
+                  <span className="font-mono-readout text-[11px]" style={{ color: "var(--text)" }}>
+                    {Math.round(config.vibe.toy_sfx_volume * 100)}%
+                  </span>
+                </div>
+                <input
+                  id="vibe-toy-sfx-vol-slider"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(config.vibe.toy_sfx_volume * 100)}
+                  onChange={(e) =>
+                    updateVibe({ ...config.vibe, toy_sfx_volume: Number(e.target.value) / 100 })
+                  }
+                  className="lofi-slider w-full"
+                />
+              </div>
+            )}
+          </div>
+
           <div className="hw-divider" />
 
           {/* 4. Colors */}
@@ -1322,7 +1465,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     scope_color: null,
                     scope_color_mode: "solid",
                     scope_gradient: ["#E89D48", "#F2635F"],
+                    active_gradient_id: null,
                     scope_rainbow: false,
+                    particle_rainbow: false,
+                    vibe_shifted_colors: false,
                     particle_color_1: "#FF943E",
                     particle_color_2: "#5B9BFF",
                   })
@@ -1403,11 +1549,78 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 solidColor={config.vibe.scope_color}
                 themeAccent={VIBE_THEMES.find((t) => t.id === config.theme)?.accent ?? "#E89D48"}
                 gradientStops={config.vibe.scope_gradient}
+                savedGradients={config.vibe.saved_gradients}
+                activeGradientId={config.vibe.active_gradient_id}
                 rainbowActive={config.vibe.scope_rainbow}
+                vibeShiftedActive={config.vibe.vibe_shifted_colors}
                 onChangeMode={(mode) => updateVibe({ ...config.vibe, scope_color_mode: mode })}
                 onChangeSolid={(hex) => updateVibe({ ...config.vibe, scope_color: hex })}
-                onChangeGradient={(stops) =>
-                  updateVibe({ ...config.vibe, scope_gradient: stops })
+                onChangeGradient={(stops) => {
+                  const aid = config.vibe.active_gradient_id;
+                  const nextSaved = aid
+                    ? config.vibe.saved_gradients.map((p) =>
+                        p.id === aid ? { ...p, stops } : p
+                      )
+                    : config.vibe.saved_gradients;
+                  updateVibe({
+                    ...config.vibe,
+                    scope_color_mode: "gradient",
+                    scope_gradient: stops,
+                    saved_gradients: nextSaved,
+                  });
+                }}
+                onSelectBuiltInGradient={(stops) =>
+                  updateVibe({
+                    ...config.vibe,
+                    scope_color_mode: "gradient",
+                    scope_gradient: [...stops],
+                    active_gradient_id: null,
+                  })
+                }
+                onSelectSavedGradient={(preset) =>
+                  updateVibe({
+                    ...config.vibe,
+                    scope_color_mode: "gradient",
+                    scope_gradient: [...preset.stops],
+                    active_gradient_id: preset.id,
+                  })
+                }
+                onSaveNewGradient={() => {
+                  const existing = config.vibe.saved_gradients;
+                  let n = existing.length + 1;
+                  while (existing.some((p) => p.name.toLowerCase() === `custom ${n}`)) {
+                    n++;
+                  }
+                  const newId = `grad_${Date.now()}_${n}`;
+                  const created = {
+                    id: newId,
+                    name: `Custom ${n}`,
+                    stops: [...config.vibe.scope_gradient],
+                  };
+                  updateVibe({
+                    ...config.vibe,
+                    scope_color_mode: "gradient",
+                    saved_gradients: [...existing, created],
+                    active_gradient_id: newId,
+                  });
+                }}
+                onRenameGradient={(id, name) =>
+                  updateVibe({
+                    ...config.vibe,
+                    saved_gradients: config.vibe.saved_gradients.map((p) =>
+                      p.id === id ? { ...p, name } : p
+                    ),
+                  })
+                }
+                onDeleteGradient={(id) =>
+                  updateVibe({
+                    ...config.vibe,
+                    saved_gradients: config.vibe.saved_gradients.filter((p) => p.id !== id),
+                    active_gradient_id:
+                      config.vibe.active_gradient_id === id
+                        ? null
+                        : config.vibe.active_gradient_id,
+                  })
                 }
                 onClose={() => setShowScopePicker(false)}
               />
@@ -1416,16 +1629,65 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             <div className="flex items-center justify-between gap-2">
               <div>
                 <div className="text-xs font-medium" style={{ color: "var(--text)" }}>
-                  Rainbow
+                  Scope Rainbow
                 </div>
                 <div className="text-[11px]" style={{ color: "var(--muted)" }}>
-                  Overrides scope color with rainbow.
+                  Shifts oscilloscope color in a rainbow.
                 </div>
               </div>
               <HardwareSwitch
                 checked={config.vibe.scope_rainbow}
-                label="Rainbow"
+                label="Scope Rainbow"
                 onClick={() => updateVibe({ ...config.vibe, scope_rainbow: !config.vibe.scope_rainbow })}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-medium" style={{ color: "var(--text)" }}>
+                  Particle Rainbow
+                </div>
+                <div className="text-[11px]" style={{ color: "var(--muted)" }}>
+                  Each particle shifts RGB faster with speed.
+                </div>
+              </div>
+              <HardwareSwitch
+                checked={config.vibe.particle_rainbow}
+                label="Particle Rainbow"
+                onClick={() =>
+                  updateVibe({ ...config.vibe, particle_rainbow: !config.vibe.particle_rainbow })
+                }
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-medium" style={{ color: "var(--text)" }}>
+                  <span>Vibe-Shifted Colors</span>
+                  <span
+                    className="rounded-[2px] border px-1 py-0.5 font-mono-readout text-[8px] font-bold leading-none"
+                    style={{
+                      borderColor: "var(--accent)",
+                      color: "var(--accent)",
+                      backgroundColor: "var(--lcd)",
+                    }}
+                  >
+                    EXPERIMENTAL
+                  </span>
+                </div>
+                <div className="text-[11px]" style={{ color: "var(--muted)" }}>
+                  Shifts scope and particle colors with each track's mood, key, and chords.
+                </div>
+              </div>
+              <HardwareSwitch
+                checked={config.vibe.vibe_shifted_colors}
+                label="Vibe-Shifted Colors"
+                onClick={() =>
+                  updateVibe({
+                    ...config.vibe,
+                    vibe_shifted_colors: !config.vibe.vibe_shifted_colors,
+                  })
+                }
               />
             </div>
           </div>
@@ -1491,94 +1753,166 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       )}
 
       {/* GLOBAL KEYBINDS */}
-      {subTab === "keys" && (
-        <section aria-label="Global shortcuts" className="flex flex-col gap-2">
-          <p className="text-[11px]" style={{ color: "var(--muted)" }}>
-            Click an action to set a global shortcut.
-          </p>
+      {subTab === "keys" && (() => {
+        const comboToRows = new Map<string, { key: keyof KeybindsConfig; label: string }[]>();
+        for (const r of ALL_KEYBIND_ROWS) {
+          const norm = normalizeCombo(config.keybinds[r.key]);
+          if (!norm) continue;
+          const list = comboToRows.get(norm) ?? [];
+          list.push(r);
+          comboToRows.set(norm, list);
+        }
 
-          {keyErr && (
+        const renderKeybindRow = (row: { key: keyof KeybindsConfig; label: string }) => {
+          const currentVal = config.keybinds[row.key];
+          const isRecording = capturingKey === row.key;
+          const norm = normalizeCombo(currentVal);
+          const conflicts = norm
+            ? (comboToRows.get(norm) ?? [])
+                .filter((other) => other.key !== row.key)
+                .map((other) => simplifyBindLabel(other.label))
+            : [];
+          const hasConflict = !isRecording && conflicts.length > 0;
+          const conflictText = hasConflict ? `Also bound to: ${conflicts.join(", ")}` : undefined;
+
+          return (
             <div
-              className="rounded-[4px] border px-2 py-1 text-[11px]"
-              style={{ borderColor: "var(--danger)", color: "var(--danger)", backgroundColor: "var(--lcd)" }}
+              key={row.key}
+              className="flex items-center justify-between gap-2 px-2.5 py-1.5"
+              style={{ borderColor: "var(--border)" }}
             >
-              {keyErr}
-            </div>
-          )}
+              <span className="text-xs font-medium" style={{ color: "var(--text)" }}>
+                {row.label}
+              </span>
 
-          <div
-            className="divide-y rounded-[4px] border"
-            style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
-          >
-            {KEYBIND_ROWS.map((row) => {
-              const currentVal = config.keybinds[row.key];
-              const isRecording = capturingKey === row.key;
-              return (
-                <div
-                  key={row.key}
-                  className="flex items-center justify-between gap-2 px-2.5 py-1.5"
-                  style={{ borderColor: "var(--border)" }}
-                >
-                  <span className="text-xs font-medium" style={{ color: "var(--text)" }}>
-                    {row.label}
-                  </span>
+              <div className="flex items-center gap-1.5">
+                <div className="group relative">
+                  <button
+                    type="button"
+                    title={conflictText}
+                    onClick={() => {
+                      setKeyErr(null);
+                      setCapturingKey(row.key);
+                      onRecordingKeyChange(true);
+                      void api.setRecordingKeybind(true);
+                    }}
+                    onKeyDown={(e) => {
+                      if (!isRecording) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (e.key === "Escape") {
+                        setCapturingKey(null);
+                        onRecordingKeyChange(false);
+                        void api.setRecordingKeybind(false);
+                        return;
+                      }
+                      const combo = formatKeyCombo(e);
+                      if (combo) {
+                        void commitKeybind(row.key, combo);
+                      }
+                    }}
+                    className="font-mono-readout min-w-[92px] rounded-[4px] border px-2 py-1 text-center text-[11px]"
+                    style={{
+                      backgroundColor: isRecording
+                        ? "var(--accent)"
+                        : hasConflict
+                        ? "rgba(229, 72, 77, 0.24)"
+                        : "var(--lcd)",
+                      borderColor: isRecording
+                        ? "var(--accent)"
+                        : hasConflict
+                        ? "#E5484D"
+                        : "var(--border)",
+                      color: isRecording
+                        ? "var(--on-accent)"
+                        : hasConflict
+                        ? "#FF8A8A"
+                        : currentVal
+                        ? "var(--text)"
+                        : "var(--muted)",
+                    }}
+                  >
+                    {isRecording ? "Key or click..." : formatBindDisplay(currentVal)}
+                  </button>
 
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setKeyErr(null);
-                        setCapturingKey(row.key);
-                        onRecordingKeyChange(true);
-                        void api.setRecordingKeybind(true);
-                      }}
-                      onKeyDown={(e) => {
-                        if (!isRecording) return;
-                        e.preventDefault();
-                        e.stopPropagation();
-                        if (e.key === "Escape") {
-                          setCapturingKey(null);
-                          onRecordingKeyChange(false);
-                          void api.setRecordingKeybind(false);
-                          return;
-                        }
-                        const combo = formatKeyCombo(e);
-                        if (combo) {
-                          void commitKeybind(row.key, combo);
-                        }
-                      }}
-                      className="font-mono-readout min-w-[92px] rounded-[4px] border px-2 py-1 text-center text-[11px]"
+                  {hasConflict && (
+                    <div
+                      role="tooltip"
+                      className="pointer-events-none invisible absolute bottom-full right-0 z-30 mb-1.5 w-max max-w-[220px] rounded-[4px] border px-2 py-1 text-[10px] font-medium leading-snug opacity-0 shadow-lg transition-opacity group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100"
                       style={{
-                        backgroundColor: isRecording ? "var(--accent)" : "var(--lcd)",
-                        borderColor: isRecording ? "var(--accent)" : "var(--border)",
-                        color: isRecording ? "var(--on-accent)" : currentVal ? "var(--text)" : "var(--muted)",
+                        backgroundColor: "#2B1013",
+                        borderColor: "#E5484D",
+                        color: "#FFD6D6",
                       }}
                     >
-                      {isRecording ? "Press keys..." : currentVal ?? "Unbound"}
-                    </button>
-
-                    {currentVal && (
-                      <button
-                        type="button"
-                        aria-label={`Clear ${row.label} shortcut`}
-                        onClick={() => void commitKeybind(row.key, null)}
-                        className="hw-pad px-1.5 py-1 text-[11px]"
-                        style={{
-                          backgroundColor: "var(--raised)",
-                          borderColor: "var(--border)",
-                          color: "var(--muted)",
-                        }}
-                      >
-                        Clear
-                      </button>
-                    )}
-                  </div>
+                      {conflictText}
+                    </div>
+                  )}
                 </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
+
+                {currentVal && (
+                  <button
+                    type="button"
+                    data-unbind-btn="true"
+                    aria-label={`Clear ${row.label} shortcut`}
+                    onClick={() => void commitKeybind(row.key, null)}
+                    className="hw-pad px-1.5 py-1 text-[11px]"
+                    style={{
+                      backgroundColor: "var(--raised)",
+                      borderColor: "var(--border)",
+                      color: "var(--muted)",
+                    }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        };
+
+        return (
+          <section aria-label="Global shortcuts" className="flex flex-col gap-2">
+            <p className="text-[11px]" style={{ color: "var(--muted)" }}>
+              Click an action, then press a key or Left/Middle/Right Click. Esc cancels.
+            </p>
+
+            {keyErr && (
+              <div
+                className="rounded-[4px] border px-2 py-1 text-[11px]"
+                style={{ borderColor: "var(--danger)", color: "var(--danger)", backgroundColor: "var(--lcd)" }}
+              >
+                {keyErr}
+              </div>
+            )}
+
+            <div
+              className="divide-y rounded-[4px] border"
+              style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+            >
+              {KEYBIND_ROWS.map(renderKeybindRow)}
+            </div>
+
+            <div className="hw-divider mt-1" />
+
+            <div className="flex items-center justify-between px-0.5">
+              <span className="text-xs font-semibold" style={{ color: "var(--text)" }}>
+                Particle Toys
+              </span>
+              <span className="text-[11px]" style={{ color: "var(--muted)" }}>
+                Active in Vibe Mode
+              </span>
+            </div>
+
+            <div
+              className="divide-y rounded-[4px] border"
+              style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+            >
+              {PARTICLE_TOY_KEYBIND_ROWS.map(renderKeybindRow)}
+            </div>
+          </section>
+        );
+      })()}
 
       {/* COLOR THEMES & WINDOW PREFERENCES */}
       {subTab === "look" && (

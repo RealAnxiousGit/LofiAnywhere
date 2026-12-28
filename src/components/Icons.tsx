@@ -100,3 +100,10 @@ export const WallpaperEngineIcon: React.FC<IconProps> = ({ className = "w-3.5 h-
     <path d="M12 6.5V8.6M12 15.4V17.5M6.8 9.4L8.7 10.4M15.3 13.6L17.2 14.6M17.2 9.4L15.3 10.4M8.7 13.6L6.8 14.6" />
   </svg>
 );
+
+export const PencilIcon: React.FC<IconProps> = ({ className = "w-3 h-3" }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <path d="M12 20H21" />
+    <path d="M16.5 3.5A2.1 2.1 0 0 1 19.5 6.5L7 19L3 20L4 16L16.5 3.5Z" />
+  </svg>
+);

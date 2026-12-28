@@ -45,6 +45,17 @@ export interface KeybindsConfig {
   quick_duck: string | null;
   mute: string | null;
   loop_track: string | null;
+  particle_pull: string | null;
+  particle_push: string | null;
+  particle_explode: string | null;
+  particle_strike: string | null;
+  particle_magnetize: string | null;
+}
+
+export interface GradientPreset {
+  id: string;
+  name: string;
+  stops: string[];
 }
 
 export interface SessionsConfig {
@@ -64,7 +75,13 @@ export interface VibeModeConfig {
   scope_color: string | null;
   scope_color_mode: "solid" | "gradient" | string;
   scope_gradient: string[];
+  saved_gradients: GradientPreset[];
+  active_gradient_id: string | null;
   scope_rainbow: boolean;
+  particle_rainbow: boolean;
+  vibe_shifted_colors: boolean;
+  toy_sfx_enabled: boolean;
+  toy_sfx_volume: number;
   scope_punch: number;
   scope_boost: number;
   scope_thickness: number;
@@ -195,6 +212,7 @@ export interface KeystrokeConfig {
   auto_match_font: boolean;
   in_box_masking: boolean;
   screen_recorder_mode: boolean;
+  hide_caret_while_typing: boolean;
   keystroke_delay_ms: number;
   overlay_color_rgb: [number, number, number];
   combo_enabled: boolean;

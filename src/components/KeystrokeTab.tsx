@@ -518,6 +518,12 @@ export const KeystrokeTab: React.FC<KeystrokeTabProps> = ({
             checked={cfg.screen_recorder_mode}
             onClick={() => patchCfg({ screen_recorder_mode: !cfg.screen_recorder_mode })}
           />
+          <ToggleRow
+            label="Hide typing caret while typing"
+            title="Covers the blinking text cursor while typing and restores it on pause"
+            checked={cfg.hide_caret_while_typing}
+            onClick={() => patchCfg({ hide_caret_while_typing: !cfg.hide_caret_while_typing })}
+          />
 
           <KsSlider
             label="Hold-back delay"
